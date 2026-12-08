@@ -79,10 +79,15 @@ if [ "$still" -ne 0 ]; then
 fi
 log "queue clear of rule jobs; relaunching drivers"
 
+# Launch as the job owner. Running this script from a root shell used to
+# relaunch the drivers as root; $HOME=/root has no pixi on PATH and every
+# rule died with "pixi: command not found" (2026-12-07).
+LAUNCH=()
+[ "$(id -un)" = "root" ] && [ "$JOB_USER" != "root" ] && LAUNCH=(sudo -H -u "$JOB_USER")
 for s in 1 2 3 4; do
-  setsid nohup bash "$BASE/scripts/driver_shard.sh" "$s" \
+  "${LAUNCH[@]}" setsid nohup bash "$BASE/scripts/driver_shard.sh" "$s" \
     >> "$BASE/logs/driver_shard${s}.out" 2>&1 < /dev/null &
-  log "launched driver_shard.sh $s (pid $!)"
+  log "launched driver_shard.sh $s as $JOB_USER (pid $!)"
 done
 
 sleep 20

@@ -77,6 +77,25 @@ def as_tuple(row):
     return tuple(str(row.get(c, "")) for c in COLUMNS)
 
 
+def _trust4_zero_clone(sample_dir, barcode):
+    """True when TRUST4 legitimately assembled zero clonotypes.
+
+    TRUST4 writes no native output in that case, so the trust4 rule records
+    the state as a truly EMPTY cdr3.out/report.tsv plus a header-only AIRR
+    table (tcga-mixcr.shard.oxoflow). Empty is legitimate only in exactly
+    that combination: an empty native file beside a populated AIRR table is a
+    truncated write and must still fail. Without this, one zero-clone sample
+    would keep verify_batch below EXPECTED forever and the driver could never
+    finish cleanly.
+    """
+    airr = os.path.join(sample_dir, f"{barcode}.trust4_airr.tsv")
+    try:
+        with open(airr, newline="") as f:
+            return sum(1 for _ in f) == 1
+    except OSError:
+        return False
+
+
 def check_completeness(sample_dir, barcode):
     """Every declared output must exist AND be structurally complete.
 
@@ -99,6 +118,10 @@ def check_completeness(sample_dir, barcode):
                             json.load(f)
                     except (OSError, json.JSONDecodeError):
                         missing.append(f"{rule}:{p.format(b=barcode)} (invalid json)")
+                    continue
+                if (os.path.getsize(path) == 0
+                        and os.path.basename(path).endswith(("_cdr3.out", "_report.tsv"))
+                        and _trust4_zero_clone(sample_dir, barcode)):
                     continue
                 ok, detail = cti.check(path)
                 if not ok:

@@ -168,6 +168,9 @@ prepare_chunks() {
         printf "name\tsamples\nall\t%s\n", buf[j] > sprintf("chunks/chunk_%03d.tsv", j)
     }' manifests/groups.tsv
   echo "$stamp" > chunks/.stamp
+  # A changed sample list means the shard is no longer "done": drop the
+  # completion marker so the watchdog resumes relaunching this shard.
+  rm -f "$BASE/logs/.shard${SHARD}_complete"
   echo "$(date -Is) prepared $(ls chunks/chunk_*.tsv | wc -l) chunk(s) with sizes '$CHUNK_SIZES'" >> "$LOG"
 }
 
@@ -215,7 +218,18 @@ while [ "$cycle" -lt "$MAX_CYCLES" ]; do
   ACTUAL=$(python3 -I scripts/verify_batch.py --results results --print-ok-count 2>/dev/null || echo 0)
   [ -z "$ACTUAL" ] && ACTUAL=0
   echo "$(date -Is) driver shard$SHARD cycle $cycle done — unified=${ACTUAL}/${EXPECTED}" >> "$LOG"
+  # A verdict below EXPECTED used to be a bare number: the next chunk re-run
+  # skipped samples whose outputs merely EXIST, so a structurally bad output
+  # was never repaired and the cause was invisible. Keep the failing barcodes
+  # and reasons in the log so the recovery step is a decision, not a guess.
+  if [ "$ACTUAL" -lt "$EXPECTED" ]; then
+    VERIFY_REPORT=$BASE/logs/verify_shard$SHARD.tsv
+    python3 -I scripts/verify_batch.py --results results > "$VERIFY_REPORT" 2>&1 || true
+    grep '^  FAIL' "$VERIFY_REPORT" | head -50 >> "$LOG"
+    echo "$(date -Is) verify detail: $VERIFY_REPORT ($(grep -c '^  FAIL' "$VERIFY_REPORT" 2>/dev/null || true) failing sample(s))" >> "$LOG"
+  fi
   if [ "$ACTUAL" -ge "$EXPECTED" ]; then
+    echo "$(date -Is) unified=$ACTUAL/$EXPECTED" > "$BASE/logs/.shard${SHARD}_complete"
     echo "$(date -Is) driver shard$SHARD finished cleanly" >> "$LOG"
     exit 0
   fi

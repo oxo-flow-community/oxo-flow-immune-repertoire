@@ -21,3 +21,11 @@ jobs:
 
       - name: Validate, lint, dry-run
         run: ./test/run.sh
+
+      - name: Unit self-tests
+        run: |
+          bash test/verify_batch_selftest.sh
+          python3 -I test/standardize_clonotypes_selftest.py
+          python3 -I test/sample_metrics_selftest.py
+          python3 -I test/verify_batch_zero_clone_selftest.py
+          python3 -I test/merge_all_samples_selftest.py

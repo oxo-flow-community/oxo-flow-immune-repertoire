@@ -34,18 +34,24 @@ for n in 1 2 3 4; do
     rm -f "$STATE/shard$n"
     continue
   fi
+  # A shard that reached ACTUAL>=EXPECTED wrote a completion marker and
+  # exited 0 on purpose. Relaunching it would re-plan every chunk and re-run
+  # the full verify_batch (hours per shard) for no work — forever.
+  if [ -f "$BASE/logs/.shard${n}_complete" ]; then
+    rm -f "$STATE/shard$n"
+    log "shard$n complete marker present — not relaunching"
+    continue
+  fi
   # first miss: record and wait for the next round
   if [ ! -f "$STATE/shard$n" ]; then
     date -Is > "$STATE/shard$n"
     log "shard$n driver missing (first observation)"
     continue
   fi
-  # Refuse to relaunch into a cluster with no BAM export. After a <node> reboot
-  # the data disks are NOT mounted automatically (no fstab/systemd unit —
-  # they need the site mount script), and loading data takes a few
-  # minutes, so this watchdog would otherwise start the drivers within 20 min
-  # against an empty $BAM_ROOT and every job would fail. Skipping is safe: the
-  # next cron tick retries once the mount is back.
+  # Refuse to relaunch into a cluster with no BAM export. mount-tcga-disks.service
+  # is enabled on <node> (verified 2026-12-07), but a fresh boot may still be
+  # loading the data disks, so keep the readability gate: skipping is safe,
+  # the next cron tick retries once the mount is back.
   if ! timeout 8 ls "${BAM_ROOT:?set BAM_ROOT to the BAM export mount}" >/dev/null 2>&1; then
     log "shard$n driver missing but $BAM_ROOT is unreadable — NOT relaunching (mount it first)"
     continue
