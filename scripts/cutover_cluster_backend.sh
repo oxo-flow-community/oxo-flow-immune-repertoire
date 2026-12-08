@@ -12,7 +12,7 @@
 # It does NOT stop the old supervisor or start the new drivers — those steps
 # are ordered in docs/cutover_runbook.md.
 #
-# Usage (on <node> as wsx):
+# Usage (on <node> as <user>):
 #   cutover_cluster_backend.sh                # dry run, all shards
 #   cutover_cluster_backend.sh --apply        # write changes
 #   cutover_cluster_backend.sh --apply --shards 1,2
@@ -35,11 +35,11 @@ done
 
 [ -x "$OXO" ] || { echo "missing oxo-flow: $OXO" >&2; exit 1; }
 # The repo carries two shapes of the same pipeline:
-#   tcga-mixcr.oxoflow        test shape: inline [[sample_groups]] + test metadata
-#   tcga-mixcr.shard.oxoflow  shard shape: metadata_file + sample_groups_file
+#   main.oxoflow        test shape: inline [[sample_groups]] + test metadata
+#   shard.oxoflow  shard shape: metadata_file + sample_groups_file
 # Deploying the test shape to a shard fails with "manifests/test_samples_metadata.tsv
 # not found" — the shard variant is the one production runs.
-SHARD_WF=$REPO/tcga-mixcr.shard.oxoflow
+SHARD_WF=$REPO/shard.oxoflow
 [ -f "$SHARD_WF" ] || { echo "missing shard workflow: $SHARD_WF" >&2; exit 1; }
 
 if [ "$APPLY" -eq 1 ]; then MODE=APPLY; else MODE=DRY-RUN; fi
@@ -56,9 +56,9 @@ for n in ${SHARDS//,/ }; do
   echo "  samples=$samples"
 
   if [ "$APPLY" -eq 1 ]; then
-    cp "$SHARD_WF" "$DIR/tcga-mixcr.oxoflow"
+    cp "$SHARD_WF" "$DIR/shard.oxoflow"
   fi
-  echo "  workflow: $(md5sum "$DIR/tcga-mixcr.oxoflow" 2>/dev/null | cut -d' ' -f1) (repo $(md5sum "$SHARD_WF" | cut -d' ' -f1))"
+  echo "  workflow: $(md5sum "$DIR/shard.oxoflow" 2>/dev/null | cut -d' ' -f1) (repo $(md5sum "$SHARD_WF" | cut -d' ' -f1))"
 
   mkdir -p "$DIR/profiles"
   PROFILE=$DIR/profiles/slurm.toml
@@ -106,8 +106,8 @@ EOF
     bash "$REPO/scripts/backfill_sentinels.sh" "$DIR/results"
   fi
 
-  ( cd "$DIR" && "$OXO" validate tcga-mixcr.oxoflow 2>&1 | tail -1 )
-  ( cd "$DIR" && "$OXO" lint tcga-mixcr.oxoflow 2>&1 | tail -1 )
+  ( cd "$DIR" && "$OXO" validate shard.oxoflow 2>&1 | tail -1 )
+  ( cd "$DIR" && "$OXO" lint shard.oxoflow 2>&1 | tail -1 )
 done
 
 echo

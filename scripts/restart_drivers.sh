@@ -85,7 +85,8 @@ log "queue clear of rule jobs; relaunching drivers"
 LAUNCH=()
 [ "$(id -un)" = "root" ] && [ "$JOB_USER" != "root" ] && LAUNCH=(sudo -H -u "$JOB_USER")
 for s in 1 2 3 4; do
-  "${LAUNCH[@]}" setsid nohup bash "$BASE/scripts/driver_shard.sh" "$s" \
+  # ${arr[@]+...} keeps `set -u` happy on bash < 4.4 when LAUNCH is empty.
+  ${LAUNCH[@]+"${LAUNCH[@]}"} setsid nohup bash "$BASE/scripts/driver_shard.sh" "$s" \
     >> "$BASE/logs/driver_shard${s}.out" 2>&1 < /dev/null &
   log "launched driver_shard.sh $s as $JOB_USER (pid $!)"
 done

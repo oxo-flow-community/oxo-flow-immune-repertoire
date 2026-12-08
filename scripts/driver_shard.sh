@@ -58,7 +58,7 @@ MAX_CYCLES=${MAX_CYCLES:-3}
 STALE_MIN=${STALE_MIN:-360}
 # Slurm account owning the jobs: the owner of the shard directory, NOT $USER —
 # the drivers are sometimes started from a root shell on a login node,
-# and `squeue -u root` sees none of wsx's jobs. That bug let a restart leave
+# and `squeue -u root` sees none of <user>'s jobs. That bug let a restart leave
 # the previous generation running while the new one submitted on top of it
 # (2026-11-17).
 JOB_USER=${JOB_USER:-$(stat -c %U "$DIR" 2>/dev/null || echo "$USER")}
@@ -70,8 +70,8 @@ JOB_USER=${JOB_USER:-$(stat -c %U "$DIR" 2>/dev/null || echo "$USER")}
 # 2026-11-17 shards 2-4 silently kept an OLD workflow after a fix (the cutover
 # had not been re-run), so the "fixed" re-run still merged the chimeric BAM on
 # three of four shards. Refuse to start on a mismatch.
-REPO_WF=$BASE/tcga-mixcr.shard.oxoflow
-SHARD_WF=$DIR/tcga-mixcr.oxoflow
+REPO_WF=$BASE/shard.oxoflow
+SHARD_WF=$DIR/shard.oxoflow
 if [ -f "$REPO_WF" ] && [ -f "$SHARD_WF" ]; then
   r=$(md5sum "$REPO_WF" | cut -d' ' -f1)
   s_=$(md5sum "$SHARD_WF" | cut -d' ' -f1)
@@ -84,21 +84,28 @@ fi
 
 exec 9>"$LOCK"
 flock -n 9 || { echo "driver already running for shard$SHARD" >&2; exit 0; }
+# A driver start means the shard is being (re)processed: clear a stale
+# completion marker so the watchdog can relaunch this shard if the run dies.
+rm -f "$BASE/logs/.shard${SHARD}_complete"
 
 cd "$DIR" || exit 1
 # Slurm's client binaries live in /usr/local/bin (symlinks into
-# /opt/hpc4you/slurm/bin) and are NOT on the non-login PATH of the job user —
-# `bash -c 'echo $PATH'` as wsx gives /sbin:/bin:/usr/sbin:/usr/bin, and even
+# Slurm bin) and are NOT on the non-login PATH of the job user —
+# `bash -c 'echo $PATH'` as <user> gives /sbin:/bin:/usr/sbin:/usr/bin, and even
 # the login PATH has /usr/local/sbin but not /usr/local/bin. A driver launched
-# through `sudo -u wsx ...` therefore cannot exec sbatch:
+# through `sudo -u <user> ...` therefore cannot exec sbatch:
 #   Error: cluster execution failed: config error: failed to run 'sbatch':
 #   No such file or directory (os error 2)
 # Observed 2026-11-22 right after the <node> reboot, which is also the path the
 # cron watchdog uses to relaunch drivers — so this made every automatic
 # relaunch fail. Pin the path here rather than depending on who started us.
-export PATH="/usr/local/bin:/opt/hpc4you/slurm/bin:$HOME/.cargo/bin:$PATH"
+export PATH="/usr/local/bin:$HOME/.cargo/bin:$PATH"
 
 EXPECTED=$(awk -F'\t' 'NR>1 { s += split($2, a, ",") } END { print s + 0 }' manifests/groups.tsv)
+[ "$EXPECTED" -gt 0 ] || {
+  echo "$(date -Is) ERROR manifests/groups.tsv has no samples — refusing to run" >> "$LOG"
+  exit 1
+}
 
 # Cancel EVERY live rule job that belongs to this shard, not merely the ids
 # recorded in the newest run directory: a driver restart (or a workflow
@@ -189,7 +196,7 @@ run_cycle() {
 # unrelated jobs, including a mixcr already 3 h into a 10 h alignment. Our
 # per-sample rules are independent, so a failure in one carries no
 # information about the others and must not destroy their work.
-"$OXO" run tcga-mixcr.oxoflow --profile slurm --samples "@$chunk" \
+"$OXO" run shard.oxoflow --profile slurm --samples "@$chunk" \
   --keep-going >> "$LOG" 2>&1
       rc=$?
       [ "$rc" -eq 0 ] && break

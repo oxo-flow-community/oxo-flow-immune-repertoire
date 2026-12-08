@@ -11,7 +11,7 @@ hours each; a full pass is measured in weeks.
 
 ```text
 $ oxo-flow cluster status -v
-Cluster: Executing 'squeue -u wsx --noheader -o %i|%T'...
+Cluster: Executing 'squeue -u <user> --noheader -o %i|%T'...
 Cluster: 20 queued jobs
   1400_1: running
   1405_1: running

@@ -31,13 +31,13 @@ STRICT=0
 # RSS totalled 49.3 GB — the rest of the charge is reclaimable page cache from
 # reading the BAM. Using the 64 GB reservation for the 80% test made a 7-slot
 # <node> look like a breach (448/503) when its real charge is 67%.
-MEM_GB=$(grep -oE 'memory = "[0-9]+G"' "$BASE/tcga-mixcr.shard.oxoflow" | head -1 | grep -oE '[0-9]+')
+MEM_GB=$(grep -oE 'memory = "[0-9]+G"' "$BASE/shard.oxoflow" | head -1 | grep -oE '[0-9]+')
 MEM_GB=${MEM_GB:-64}
 CHARGE_GB=${CHARGE_GB:-48}
 breach=0
 
 CPU_CAP=${CPU_CAP:-20}
-CPU_THREADS=$(grep -oE 'threads = [0-9]+' "$BASE/tcga-mixcr.shard.oxoflow" | head -1 | grep -oE '[0-9]+')
+CPU_THREADS=$(grep -oE 'threads = [0-9]+' "$BASE/shard.oxoflow" | head -1 | grep -oE '[0-9]+')
 CPU_THREADS=${CPU_THREADS:-4}
 
 # The CPU policy is PER NODE, not a single number (2026-11-19). Measured with

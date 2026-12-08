@@ -9,14 +9,14 @@
 # anything fires. Read-only.
 #
 # Run from root's crontab on <node> (the per-node D-state check needs ssh):
-#   */15 * * * * $HOME/Projects/TCGA-mixcr/scripts/progress_probe.sh
+#   */15 * * * * path/to/repo/scripts/progress_probe.sh
 # Optional: ALERT_WEBHOOK=<url> posts the new ALERT lines.
 set -uo pipefail
 
 # cron's PATH is /usr/bin:/bin on this host, but squeue lives in /usr/local/bin
 # (same trap driver_shard.sh documents). Pin it explicitly or every cron run
 # reports "no RUNNING job".
-export PATH="/usr/local/bin:/opt/hpc4you/slurm/bin:/usr/bin:/bin:${PATH:-}"
+export PATH="/usr/local/bin:/usr/bin:/bin:${PATH:-}"
 
 BASE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 JOB_USER=${JOB_USER:-$(stat -c %U "$BASE/shards/shard1" 2>/dev/null || echo "$USER")}
@@ -27,6 +27,9 @@ PENDING_MIN=${PENDING_MIN:-120}
 # shard N runs on the N-th node. The published copy has no site defaults
 # (stage_community.sh rewrites the line below to require NODES).
 NODES=${NODES:?set your node names, e.g. NODES="n1 n2 n3"}
+SHARDS=${SHARDS:-"1 2 3 4"}
+DATA_FS=${DATA_FS:-/data}
+SSH_USER=${SSH_USER:-root}
 read -r -a NODES_ARR <<< "$NODES"
 ALERTS=0
 
@@ -38,7 +41,7 @@ new_alerts=1
 [ -f "$LOG" ] && new_alerts=$(( $(wc -l < "$LOG") + 1 ))
 
 # 1. per-shard driver + engine heartbeat
-for s in 1 2 3 4; do
+for s in $SHARDS; do
   d=$BASE/shards/shard$s
   marker=$BASE/logs/.shard${s}_complete
   if ! pgrep -f "driver_shar[d]\.sh $s$" >/dev/null 2>&1; then
@@ -83,11 +86,19 @@ if [ -n "$pend" ]; then
   done <<< "$pend"
 fi
 running=$(squeue -u "$JOB_USER" -h -t R -o "%i" 2>/dev/null | wc -l)
-[ "$running" -eq 0 ] && alert "no RUNNING job for user $JOB_USER"
+if [ "$running" -eq 0 ]; then
+  # All shards completed on purpose is not an alert: each writes its marker.
+  complete=0
+  for s in $SHARDS; do
+    [ -f "$BASE/logs/.shard${s}_complete" ] && complete=$((complete + 1))
+  done
+  nshards=$(echo "$SHARDS" | wc -w)
+  [ "$complete" -lt "$nshards" ] && alert "no RUNNING job for user $JOB_USER"
+fi
 info "queue running=$running"
 
 # 3. disk (the 2026-12-02 drain was a full root filesystem, not /data)
-for fs in /data /; do
+for fs in "$DATA_FS" /; do
   use=$(df -P "$fs" 2>/dev/null | awk 'NR==2 {gsub("%","",$5); print $5}')
   [ -n "$use" ] || continue
   lim=85; [ "$fs" = "/" ] && lim=80
@@ -96,7 +107,7 @@ done
 
 # 4. D-state processes on the compute nodes (NFS-wedge signature)
 for n in "${NODES_ARR[@]}"; do
-  c=$(ssh -o ConnectTimeout=8 -o BatchMode=yes root@"$n" \
+  c=$(ssh -o ConnectTimeout=8 -o BatchMode=yes "$SSH_USER@$n" \
         "ps -eo stat= | grep -c '^D'" 2>/dev/null || true)
   case "$c" in
     ''|*[!0-9]*) : ;;

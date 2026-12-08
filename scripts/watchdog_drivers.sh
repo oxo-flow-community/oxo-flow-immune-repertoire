@@ -11,14 +11,14 @@
 # not race a normal restart; a real relaunch cancels the dead generation's
 # leftovers (driver_shard.sh does that itself).
 #
-# Install (root on <node>, as wsx owns the files):
-#   echo '*/10 * * * * $HOME/Projects/TCGA-mixcr/scripts/watchdog_drivers.sh' | crontab -
+# Install (root on <node>, as <user> owns the files):
+#   echo '*/10 * * * * path/to/repo/scripts/watchdog_drivers.sh' | crontab -
 # Remove: crontab -e (delete the line).
 set -uo pipefail
 BASE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LOG=$BASE/logs/watchdog.log
 STATE=$BASE/logs/.watchdog_miss
-JOB_USER=$(stat -c %U "$BASE/shards/shard1" 2>/dev/null || echo wsx)
+JOB_USER=$(stat -c %U "$BASE/shards/shard1" 2>/dev/null || echo "$USER")
 mkdir -p "$BASE/logs" "$STATE"
 
 log() { echo "$(date -Is) $*" >> "$LOG"; }

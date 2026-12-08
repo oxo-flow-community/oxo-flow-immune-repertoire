@@ -12,9 +12,9 @@
 #
 # Uses the shard's pixi env directly (no pixi binary on PATH under srun):
 #   srun -n 1 -p workq -w <node> -c 1 --mem=4G bash \
-#        $HOME/Projects/TCGA-mixcr/scripts/probe_mixcr_memory.sh
+#        path/to/repo/scripts/probe_mixcr_memory.sh
 set -uo pipefail
-S=${SHARD_DIR:-$HOME/Projects/TCGA-mixcr/shards/shard3}
+S=${SHARD_DIR:?set SHARD_DIR to the shard working directory}
 cd "$S" || exit 1
 PATH="$S/.pixi/envs/default/bin:$PATH"
 command -v mixcr >/dev/null || { echo "mixcr not found in $S/.pixi/envs/default/bin"; exit 3; }

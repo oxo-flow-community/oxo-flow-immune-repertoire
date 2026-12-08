@@ -195,7 +195,7 @@ TCR clonality into a clinical regression.
 ## 4. Provenance & regeneration
 
 ```bash
-cd $HOME/Projects/TCGA-mixcr
+cd path/to/repo
 # --rerun is MANDATORY: the existing output makes the rule skip otherwise, and
 # sample_metrics.py is not part of the rule fingerprint (editing it does not
 # invalidate the completed QC rule).

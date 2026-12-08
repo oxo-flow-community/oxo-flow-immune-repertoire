@@ -1,4 +1,4 @@
-# tcga-mixcr.oxoflow — Phase 4: per-sample immune repertoire profiling.
+# main.oxoflow — Phase 4: per-sample immune repertoire profiling.
 # Lives at the PROJECT ROOT (oxo-flow resolves relative paths against this file).
 #
 # Per sample (sample domain from [workflow] metadata_file + [[sample_groups]]):
@@ -14,8 +14,8 @@
 # .unified.tsv under results/{cancer}/{barcode_12}/{sample}/. Intermediates
 # (.vdjca/.clna, merged tmp BAMs) live under tmp/ or the results sample dir.
 #
-# Gates: oxo-flow validate|dry-run|lint tcga-mixcr.oxoflow
-# Run:   oxo-flow run tcga-mixcr.oxoflow -j 2 --provenance
+# Gates: oxo-flow validate|dry-run|lint main.oxoflow
+# Run:   oxo-flow run main.oxoflow -j 2 --provenance
 
 [workflow]
 name = "tcga-mixcr"

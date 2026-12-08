@@ -27,7 +27,7 @@
 Coverage: every disk exercised; chimeric-merge path exercised by 7/8;
 no-chimeric branch (genomic-only) exercised by 643bb711.
 
-## 2. Pipeline (tcga-mixcr.oxoflow, oxo-flow v0.30.0)
+## 2. Pipeline (main.oxoflow, oxo-flow v0.30.0)
 
 Per sample, two independent branches joined by standardize:
 

@@ -93,6 +93,7 @@ def main():
         except (OSError, json.JSONDecodeError) as exc:
             print(f"shard{s}: cannot read verify report: {exc}")
             continue
+        applied_here = 0
         for r in reports:
             if r.get("pass"):
                 continue
@@ -122,6 +123,17 @@ def main():
                     except FileNotFoundError:
                         pass
                 attempts_file(barcode).write_text(str(n + 1))
+                applied_here += 1
+        if args.apply and applied_here:
+            # A finished shard's driver has exited; clearing the marker lets
+            # the watchdog relaunch it so the repaired sample is re-run.
+            marker = BASE / "logs" / f".shard{s}_complete"
+            try:
+                marker.unlink()
+            except FileNotFoundError:
+                pass
+            print(f"shard{s}: removed completion marker — restart its driver "
+                  f"(or wait for the watchdog) to re-run the repaired sample(s)")
 
     print(f"\n{planned} sample(s) {'healed' if args.apply else 'planned'}, {skipped} skipped")
     return 0

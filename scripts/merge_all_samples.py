@@ -50,7 +50,12 @@ def discover(roots):
 
 def read_rows(path):
     with open(path, newline="") as f:
-        rows = list(csv.DictReader(f, delimiter="\t"))
+        r = csv.DictReader(f, delimiter="\t")
+        fields = r.fieldnames or []
+        allowed = COLUMNS if "count_unit" in fields else COLUMNS[:-1]
+        if fields != allowed:
+            raise SystemExit(f"schema mismatch in {path}: {fields}")
+        rows = list(r)
     out = []
     for row in rows:
         if not row.get("count_unit"):

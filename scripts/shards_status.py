@@ -10,13 +10,14 @@ Data sources (all local, no scheduler accounting needed):
   shards/shardN/manifests/groups.tsv            sample count per shard
   shards/shardN/.oxo-flow/runs/latest/events.jsonl   SUBMITTED/COMPLETED/FAILED
   shards/shardN/.oxo-flow/runs/latest/jobs/*/status.json   per-instance state
-  squeue -u wsx                                  node / elapsed / state
+  squeue -u <job-user>                           node / elapsed / state
   sensors (via cluster_health_probe.sh, run as root)
 
 Usage: python3 scripts/shards_status.py [--shards 1,2,3,4] [--no-temps]
 Stdlib only.
 """
 import argparse
+import getpass
 import json
 import os
 import subprocess
@@ -85,7 +86,8 @@ def events_summary(run_dir):
 
 def squeue_map():
     """job id -> (state, elapsed, node, cpus)"""
-    out = sh('squeue -u wsx -h -o "%i|%T|%M|%R|%C"')
+    job_user = os.environ.get("JOB_USER") or os.environ.get("USER") or getpass.getuser()
+    out = sh(f'squeue -u {job_user} -h -o "%i|%T|%M|%R|%C"')
     mapping = {}
     for line in out.splitlines():
         parts = line.split("|")

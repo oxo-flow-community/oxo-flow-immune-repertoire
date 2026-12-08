@@ -82,7 +82,7 @@ def _trust4_zero_clone(sample_dir, barcode):
 
     TRUST4 writes no native output in that case, so the trust4 rule records
     the state as a truly EMPTY cdr3.out/report.tsv plus a header-only AIRR
-    table (tcga-mixcr.shard.oxoflow). Empty is legitimate only in exactly
+    table (shard.oxoflow). Empty is legitimate only in exactly
     that combination: an empty native file beside a populated AIRR table is a
     truncated write and must still fail. Without this, one zero-clone sample
     would keep verify_batch below EXPECTED forever and the driver could never

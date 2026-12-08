@@ -28,7 +28,7 @@ ssh <login-node>
 pkill -f "supervisor[.]sh"
 pgrep -af "supervisor[.]sh" || echo "supervisor stopped"
 # note which shard jobs are running, then cancel them
-squeue -u wsx -o "%i %j %T %R"
+squeue -u <user> -o "%i %j %T %R"
 scancel -n tcga-shard1 -n tcga-shard2 -n tcga-shard3 -n tcga-shard4
 ```
 
@@ -38,7 +38,7 @@ work already done is recorded in `shards/shardN/.oxo-flow/checkpoint.json`.
 ## 2. Prepare all shards (dry run, then apply)
 
 ```bash
-cd $HOME/Projects/TCGA-mixcr
+cd path/to/repo
 bash scripts/cutover_cluster_backend.sh            # inspect the report
 bash scripts/cutover_cluster_backend.sh --apply
 ```
@@ -50,11 +50,11 @@ validate/lint gates per shard.
 ## 3. Start the drivers
 
 ```bash
-for n in 1 2 3 4; do
-  setsid nohup $HOME/Projects/TCGA-mixcr/scripts/driver_shard.sh $n \
-      >/dev/null 2>&1 < /dev/null &
-  sleep 3
-done
+# restart_drivers.sh starts all four shards as the job owner; running it from
+# a root shell is safe (it drops privileges). Do NOT start driver_shard.sh
+# directly from a root shell: $HOME=/root has no pixi and every rule fails
+# with "pixi: command not found".
+bash scripts/restart_drivers.sh
 pgrep -af "driver_shard[.]sh"
 ```
 
@@ -62,7 +62,7 @@ pgrep -af "driver_shard[.]sh"
 
 ```bash
 # jobs are per-rule, 8 CPUs each, 2 in flight per node -> 16 CPUs/node
-squeue -u wsx -o "%.10i %.28j %.8T %.10M %R"
+squeue -u <user> -o "%.10i %.28j %.8T %.10M %R"
 scontrol show job <id> | grep -E "NumCPUs|TRES|NodeList"
 
 # each node shows only its own shard's jobs
@@ -82,10 +82,10 @@ no job on a node from another shard.
 
 ```bash
 pkill -f "driver_shard[.]sh"
-scancel -u wsx                     # cancel driver-submitted rule jobs
-cd $HOME/Projects/TCGA-mixcr/shards
+scancel -u <user>                     # cancel driver-submitted rule jobs
+cd path/to/repo/shards
 setsid nohup ./supervisor.sh >/dev/null 2>&1 < /dev/null &   # old path
-squeue -u wsx -o "%.10i %j %T %R"   # expect tcga-shardN jobs again
+squeue -u <user> -o "%.10i %j %T %R"   # expect tcga-shardN jobs again
 ```
 
 The old checkpoint is untouched by the new path (the cluster run keeps its own

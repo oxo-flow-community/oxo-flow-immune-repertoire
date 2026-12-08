@@ -10,11 +10,14 @@
 BASE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # Node list is site-specific: NODES="<node> <node> <node> <node>" ./cluster_health_probe.sh
 NODES=${NODES:?set your node names, e.g. NODES="n1 n2 n3"}
+# The job owner, not the login user: this probe is often run as root on the
+# login/data node, while Slurm jobs belong to the shard owner.
+JOB_USER=${JOB_USER:-$(stat -c %U "$BASE/shards/shard1" 2>/dev/null || echo "$USER")}
 for n in $NODES; do
   if [ "$n" = "$(hostname -s)" ]; then
-    out=$(bash "$BASE/scripts/node_health_probe.sh")
+    out=$(JOB_USER="$JOB_USER" bash "$BASE/scripts/node_health_probe.sh")
   else
-    out=$(ssh -o ConnectTimeout=5 -o BatchMode=yes "root@$n" 'bash -s' < "$BASE/scripts/node_health_probe.sh" 2>/dev/null)
+    out=$(ssh -o ConnectTimeout=5 -o BatchMode=yes "root@$n" "JOB_USER='$JOB_USER' bash -s" < "$BASE/scripts/node_health_probe.sh" 2>/dev/null)
   fi
   echo "$n ${out:-unreachable}"
 done

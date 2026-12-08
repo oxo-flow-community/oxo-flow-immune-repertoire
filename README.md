@@ -37,7 +37,7 @@ or after changing `scripts/sample_metrics.py`.
 
 ## Requirements
 
-- oxo-flow ≥ 0.30 (`oxo-flow --version`), Rust binary on `PATH`
+- oxo-flow ≥ 0.31.0 (`oxo-flow --version`), Rust binary on `PATH`
 - Slurm (`sbatch`/`squeue`/`scancel`), pixi for environment provisioning
 - NCBI/IMGT references for TRUST4 (`reference/trust4/hg38_bcrtcr.fa`,
   `human_IMGT+C.fa` — fetch from https://github.com/liulab-dfci/TRUST4; not
@@ -52,9 +52,10 @@ shard.oxoflow         production shape: manifests/metadata.tsv + groups.tsv,
                       one working directory per cluster node
 qc_metrics.oxoflow    aggregate per-sample repertoire metrics
 setup.oxoflow         environment provisioning + tool self-checks
-pixi.toml/lock        pinned tool versions (mixcr 4.7.0, trust4 1.1.5, samtools)
+pixi.toml             tool versions (mixcr 4.7.0, trust4 1.1.5, samtools)
 scripts/              standardizer, comparators, metrics, Slurm driver,
-                      cutover tooling, dashboard, node health probes
+                      cutover tooling, dashboard, node health probes,
+                      stall probe, failure healer, multi-root merge, cleanup
 docs/                 methods, metrics reference, validation records, runbooks
 manifests/            example manifests (test set + 2-sample shard example)
 test/run.sh           acceptance gate: validate + lint + dry-run every workflow
@@ -70,14 +71,33 @@ oxo-flow run main.oxoflow -j 2                 # local mode (needs BAM inputs)
 oxo-flow run shard.oxoflow --profile slurm     # cluster mode (per-rule jobs)
 ```
 
-Production (4 shards, ≤20 CPUs per node):
+Production (4 shards, ≤20 CPUs per node). The shard working directories
+(`shards/shard1..4` with `manifests/`, `scripts/`, `results/`, `tmp/`) must be
+created first; `cutover_cluster_backend.sh --apply` creates
+`profiles/slurm.toml` and copies the workflow into each shard:
 
 ```bash
 bash scripts/cutover_cluster_backend.sh --apply   # deploy workflows + profiles
-setsid nohup scripts/driver_shard.sh 1 >/dev/null 2>&1 &   # one driver per shard
+bash scripts/restart_drivers.sh                   # all four shards, as the job owner
 python3 scripts/shards_status.py                  # dashboard
 bash scripts/cluster_health_probe.sh              # temperature / CPU policy probe
 ```
+
+Never start a driver from a root shell: its `$HOME` has no `pixi` and every
+rule fails with `pixi: command not found`. `restart_drivers.sh` drops to the
+shard owner automatically.
+
+Production tooling:
+
+| tool | use |
+|---|---|
+| `scripts/progress_probe.sh` | stall detection (driver heartbeat, long PENDING, idle shard, disk, D-state); set `NODES`/`SHARDS`; run from cron every 15 min |
+| `scripts/heal_failed_samples.py` | turn a `verify_batch` failure into a targeted re-run (dry-run by default; `--apply` removes the broken stage's sentinel) |
+| `scripts/merge_all_samples.py` | Phase 6 merge across the four shard result trees (`--results-root` repeatable) |
+| `scripts/cleanup_trust4_annot.sh` | reclaim TRUST4 `*_annot.fa` leftovers (dry-run by default) |
+
+`watchdog_drivers.sh` needs `BAM_ROOT` (the BAM export mount) in its cron
+environment; it refuses to relaunch drivers while that path is unreadable.
 
 ## Crash safety (why the `.done` sentinels exist)
 
