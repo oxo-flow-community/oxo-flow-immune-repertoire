@@ -37,7 +37,7 @@ if [ -n "$short" ]; then
 fi
 
 driver_pids=$(pgrep -f 'driver_shar[d]\.sh [0-9]$' || true)
-oxo_pids=$(pgrep -f 'oxo-flow[ ]run tcga-mixcr\.oxoflow' || true)
+oxo_pids=$(pgrep -f 'oxo-flow[ ]run (tcga-mixcr|shard)\.oxoflow' || true)
 log "found drivers: ${driver_pids:-none}; oxo-flow runs: ${oxo_pids:-none}"
 
 if [ "$DRY" -eq 1 ]; then
@@ -54,7 +54,7 @@ if [ -n "$oxo_pids" ]; then
 fi
 sleep 3
 
-left=$(pgrep -f 'driver_shar[d]\.sh|oxo-flow[ ]run tcga-mixcr\.oxoflow' || true)
+left=$(pgrep -f 'driver_shar[d]\.sh|oxo-flow[ ]run (tcga-mixcr|shard)\.oxoflow' || true)
 if [ -n "$left" ]; then
   log "ABORT: processes survived SIGKILL: $left"
   exit 3

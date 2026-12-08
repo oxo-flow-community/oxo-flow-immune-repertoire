@@ -26,5 +26,5 @@
   ],
   "quickstart": "oxo-flow dry-run main.oxoflow",
   "quickstart_note": "Data-gated: MiXCR/TRUST4 need BAM inputs and the TRUST4 reference FASTAs (hg38_bcrtcr.fa, human_IMGT+C.fa, not committed). Dry-run works against the committed manifests; the shard variant demonstrates the production layout.",
-  "compute": "4 CPUs per rule; the example workflows use 48 GB (mixcr) / 24 GB (trust4), production uses 64 GB for both; run as many slots per node as its CPU cap and RAM allow"
+  "compute": "4 CPUs per rule; main.oxoflow (example) uses 64 GB for mixcr and 24 GB for trust4, shard.oxoflow (production) uses 64 GB for both; run as many slots per node as its CPU cap and RAM allow"
 }

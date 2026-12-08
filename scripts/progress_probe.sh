@@ -24,8 +24,7 @@ LOG=$BASE/logs/progress_probe.log
 STALL_MIN=${STALL_MIN:-1440}   # no engine event for 24 h = stalled
 IDLE_MIN=${IDLE_MIN:-120}      # no job at all for 2 h = stalled
 PENDING_MIN=${PENDING_MIN:-120}
-# shard N runs on the N-th node. The published copy has no site defaults
-# (stage_community.sh rewrites the line below to require NODES).
+# shard N runs on the N-th node. Override NODES for your site.
 NODES=${NODES:?set your node names, e.g. NODES="n1 n2 n3"}
 SHARDS=${SHARDS:-"1 2 3 4"}
 DATA_FS=${DATA_FS:-/data}

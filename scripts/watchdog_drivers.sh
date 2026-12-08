@@ -48,7 +48,7 @@ for n in 1 2 3 4; do
     log "shard$n driver missing (first observation)"
     continue
   fi
-  # Refuse to relaunch into a cluster with no BAM export. mount-tcga-disks.service
+  # Refuse to relaunch into a cluster with no BAM export. the site mount unit
   # is enabled on <node> (verified 2026-12-07), but a fresh boot may still be
   # loading the data disks, so keep the readability gate: skipping is safe,
   # the next cron tick retries once the mount is back.

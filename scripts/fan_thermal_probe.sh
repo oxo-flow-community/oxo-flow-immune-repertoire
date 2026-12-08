@@ -5,7 +5,7 @@
 # about fan noise (2026-11-15: 4 nodes at load ~50, package 70 C, fans at full
 # speed). Cooling can only be judged on the two numbers that matter — package
 # temperature and fan RPM — and `sensors` exposes no fans on these hosts, so we
-# read them over IPMI (`ipmitool`, available on <node>-4 without a BMC password
+# read them over IPMI (`ipmitool`, available on <node> without a BMC password
 # for local/root use; `sensors` covers the temperatures).
 #
 # It also measures how much of the allowed CPU the jobs actually consume, so a

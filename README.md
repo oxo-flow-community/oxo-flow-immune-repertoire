@@ -68,13 +68,14 @@ metadata.json         catalogue entry (oxo-flow-community registry)
 ./test/run.sh                                  # validate + lint + dry-run
 oxo-flow dry-run main.oxoflow                  # catalogue quickstart
 oxo-flow run main.oxoflow -j 2                 # local mode (needs BAM inputs)
-oxo-flow run shard.oxoflow --profile slurm     # cluster mode (per-rule jobs)
+oxo-flow run shard.oxoflow --profile slurm     # needs profiles/slurm.toml (see Production)
 ```
 
-Production (4 shards, ≤20 CPUs per node). The shard working directories
-(`shards/shard1..4` with `manifests/`, `scripts/`, `results/`, `tmp/`) must be
-created first; `cutover_cluster_backend.sh --apply` creates
-`profiles/slurm.toml` and copies the workflow into each shard:
+Production (4 shards, ≤20 CPUs per node). Each shard working directory
+(`shards/shard1..4`) needs `manifests/`, `scripts/`, `pixi.toml`, `reference/`
+(the TRUST4 FASTAs), `logs/`, `results/` and `tmp/` before the first run;
+`cutover_cluster_backend.sh --apply` creates `profiles/slurm.toml` and copies
+the workflow into each shard.
 
 ```bash
 bash scripts/cutover_cluster_backend.sh --apply   # deploy workflows + profiles

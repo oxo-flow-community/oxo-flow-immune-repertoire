@@ -1,6 +1,6 @@
 #!/bin/bash
 # cluster_health_probe.sh — run as root on <node> (the only node that can ssh
-# to <node>-3). Prints one line per node:
+# to <node>). Prints one line per node:
 #   nodeN temp=<°C> load1=<1-min load> cpus=<CPUs held by project jobs>
 #
 # Used by the temperature/load monitor: the hard project policy is <=20 CPUs
