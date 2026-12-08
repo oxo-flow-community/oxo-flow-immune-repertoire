@@ -20,7 +20,11 @@ set -uo pipefail
 
 BASE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 REPO=$BASE                      # canonical files live at the project root
-OXO=$HOME/.cargo/bin/oxo-flow
+OXO=${OXO:-$(command -v oxo-flow || echo $HOME/.cargo/bin/oxo-flow)}
+# Node names are site-specific; the N-th name runs shard N. The defaults match
+# this project — override NODES on another cluster.
+NODES=${NODES:?set your node names, e.g. NODES="n1 n2 n3"}
+read -r -a NODES_ARR <<< "$NODES"
 APPLY=0
 SHARDS="1,2,3,4"
 while [ "$#" -gt 0 ]; do
@@ -47,6 +51,7 @@ echo "cutover mode=$MODE shards=$SHARDS"
 
 for n in ${SHARDS//,/ }; do
   DIR=$BASE/shards/shard$n
+  node_name=${NODES_ARR[$((n - 1))]:-node$n}
   echo
   echo "=== shard$n ($DIR) ==="
   [ -d "$DIR" ] || { echo "  MISSING shard directory — skipped"; continue; }
@@ -95,7 +100,7 @@ partition     = "workq"
 walltime      = "48h"
 max_submitted = MAXSUB
 poll_interval = "20s"
-extra_args    = ["--nodelist=node$n", "--export=ALL"]
+extra_args    = ["--nodelist=$node_name", "--export=ALL"]
 EOF
   fi
   echo "  profile: $PROFILE $( [ -f "$PROFILE" ] && echo present || echo '(will be created)')"

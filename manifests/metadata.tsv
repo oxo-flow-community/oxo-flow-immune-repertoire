@@ -1,2 +1,3 @@
 sample	barcode_28	barcode_15	barcode_12	cancer_type	disk	bam_genomic	bam_chimeric	has_chimeric	file_size_bytes
 643bb711-7302-4ba7-bd39-cb0e4d9c2377	TCGA-AA-3696-01A-01R-0905-07	TCGA-AA-3696-01A	TCGA-AA-3696	COAD	disk1	/path/to/bams/COAD/643bb711-7302-4ba7-bd39-cb0e4d9c2377.rna_seq.genomic.gdc_realn.bam	/path/to/bams/COAD/643bb711-7302-4ba7-bd39-cb0e4d9c2377.rna_seq.chimeric.gdc_realn.bam	0	393866808
+0d373d8e-2507-4d88-8e19-d3f7b66955b4	TCGA-AA-A02H-01A-01R-A089-07	TCGA-AA-A02H-01A	TCGA-AA-A02H	COAD	disk1	/path/to/bams/COAD/0d373d8e-2507-4d88-8e19-d3f7b66955b4.rna_seq.genomic.gdc_realn.bam	/path/to/bams/COAD/0d373d8e-2507-4d88-8e19-d3f7b66955b4.rna_seq.chimeric.gdc_realn.bam	1	615461051

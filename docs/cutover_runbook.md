@@ -66,7 +66,7 @@ squeue -u <user> -o "%.10i %.28j %.8T %.10M %R"
 scontrol show job <id> | grep -E "NumCPUs|TRES|NodeList"
 
 # each node shows only its own shard's jobs
-for n in 1 2 3 4; do echo "node$n: $(squeue -h -w node$n | wc -l) jobs"; done
+NODES="nodeA nodeB nodeC nodeD"; for n in $NODES; do echo "$n: $(squeue -h -w $n | wc -l) jobs"; done
 
 # sentinels appear as rules finish
 find shards/shard1/results -name "*.mixcr.done" | wc -l

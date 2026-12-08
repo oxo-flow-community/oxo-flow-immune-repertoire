@@ -18,6 +18,9 @@
 #   bash scripts/check_memory_budget.sh --strict   # exit 1 on any breach
 set -uo pipefail
 BASE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# Node names are site-specific; the N-th name runs shard N.
+NODES=${NODES:?set your node names, e.g. NODES="n1 n2 n3"}
+read -r -a NODES_ARR <<< "$NODES"
 BUDGET_PCT=${BUDGET_PCT:-80}
 STRICT=0
 [ "${1:-}" = "--strict" ] && STRICT=1
@@ -56,12 +59,13 @@ cpu_cap_for() {
 
 printf "%-7s %-10s %-13s %-9s %-8s %-8s %-8s %s\n" node MemTotalGB max_submitted reserveGB usedGB budgetGB chargeCPU status
 for n in 1 2 3 4; do
+  node_name=${NODES_ARR[$((n - 1))]:-node$n}
   profile=$BASE/shards/shard$n/profiles/slurm.toml
-  [ -f "$profile" ] || { printf "node%s  (no profile)\n" "$n"; continue; }
+  [ -f "$profile" ] || { printf "%-7s  (no profile)\n" "$node_name"; continue; }
   maxsub=$(sed -n 's/^max_submitted *= *\([0-9]*\).*/\1/p' "$profile" | head -1)
-  mem_mb=$(timeout 10 ssh -o ConnectTimeout=5 -o BatchMode=yes "root@node$n" "awk '/^MemTotal:/{print \$2}' /proc/meminfo" 2>/dev/null)
+  mem_mb=$(timeout 10 ssh -o ConnectTimeout=5 -o BatchMode=yes "root@$node_name" "awk '/^MemTotal:/{print \$2}' /proc/meminfo" 2>/dev/null)
   if [ -z "$mem_mb" ]; then
-    printf "node%-3s  (unreachable)\n" "$n"
+    printf "%-7s  (unreachable)\n" "$node_name"
     continue
   fi
   mem_gb=$((mem_mb / 1024 / 1024))
