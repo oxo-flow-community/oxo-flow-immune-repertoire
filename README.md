@@ -1,5 +1,11 @@
 # oxo-flow-immune-repertoire — TCGA RNA-seq TCR/BCR immune repertoire (MiXCR + TRUST4)
 
+<!-- oxo-flow-badges:start -->
+[![oxo-flow](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/oxo-flow-community/oxo-flow-community.github.io/status/badges/oxo-flow-immune-repertoire-rating.json&cacheSeconds=300)](https://oxo-flow-community.github.io/status/)
+[![live](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/oxo-flow-community/oxo-flow-community.github.io/status/badges/oxo-flow-immune-repertoire-live.json&cacheSeconds=300)](https://oxo-flow-community.github.io/status/)
+[![upstream](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/oxo-flow-community/oxo-flow-community.github.io/status/badges/oxo-flow-immune-repertoire-upstream.json&cacheSeconds=300)](https://oxo-flow-community.github.io/status/)
+<!-- oxo-flow-badges:end -->
+
 > Part of the [oxo-flow-community](https://github.com/oxo-flow-community) pipeline catalogue.
 
 A reproducible, oxo-flow–driven pipeline that extracts TCR/BCR clonotypes from
