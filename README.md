@@ -52,7 +52,7 @@ or after changing `scripts/sample_metrics.py`.
 ## Repository layout
 
 ```
-main.oxoflow          runnable pipeline (inline sample group + example metadata)
+main.oxoflow          runnable pipeline (bundled fixture BAM + inline sample group)
 shard.oxoflow         production shape: manifests/metadata.tsv + groups.tsv,
                       one working directory per cluster node
 qc_metrics.oxoflow    aggregate per-sample repertoire metrics
@@ -62,7 +62,8 @@ scripts/              standardizer, comparators, metrics, Slurm driver,
                       cutover tooling, dashboard, node health probes,
                       stall probe, failure healer, multi-root merge, cleanup
 docs/                 methods, metrics reference, validation records, runbooks
-manifests/            example manifests (test set + 2-sample shard example)
+manifests/            production example manifests (8-sample test set + 2-sample shard example)
+test/fixtures/        tiny fixture BAM + metadata for main.oxoflow (provenance in test/fixtures/README.md)
 test/run.sh           acceptance gate: validate + lint + dry-run every workflow
 metadata.json         catalogue entry (oxo-flow-community registry)
 ```
@@ -72,7 +73,7 @@ metadata.json         catalogue entry (oxo-flow-community registry)
 ```bash
 ./test/run.sh                                  # validate + lint + dry-run
 oxo-flow dry-run main.oxoflow                  # catalogue quickstart
-oxo-flow run main.oxoflow -j 2                 # local mode (needs BAM inputs)
+oxo-flow run main.oxoflow -j 2                 # local mode on the bundled fixture BAM
 oxo-flow run shard.oxoflow --profile slurm     # needs profiles/slurm.toml (see Production)
 ```
 
