@@ -1,2 +1,2 @@
 sample	barcode_28	barcode_15	barcode_12	cancer_type	disk	bam_genomic	bam_chimeric	has_chimeric	file_size_bytes
-00000000-0000-0000-0000-000000000001	FIXTURE-01	FIXTURE-01-A	FIXTURE-01-A12	TEST	local	test/fixtures/example.bam		0	70422
+00000000-0000-0000-0000-000000000001	FIXTURE-AA-0001-01A-01R-0000-01	FIXTURE-AA-0001-01A	FIXTURE-AA-0001	TEST	local	test/fixtures/example.bam		0	70422
