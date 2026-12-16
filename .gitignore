@@ -37,6 +37,7 @@ reference/
 *.fasta
 *.fa.gz
 *.bam
+!test/fixtures/example.bam
 *.bai
 *.fq
 *.fq.gz

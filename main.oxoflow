@@ -22,19 +22,12 @@ name = "tcga-mixcr"
 version = "0.1.0"
 description = "TCGA RNA-seq TCR/BCR profiling with MiXCR + TRUST4"
 author = "Shixiang Wang (wangshx@csu.edu.cn)"
-metadata_file = "manifests/test_samples_metadata.tsv"
+metadata_file = "test/fixtures/metadata.tsv"
 
 [[sample_groups]]
 name = "test"
 samples = [
-  "643bb711-7302-4ba7-bd39-cb0e4d9c2377",
-  "f2ab4258-222d-4a08-a805-3628048ebf1c",
-  "74e2edb8-5d55-48b2-a24d-2d76db8a04bd",
-  "a563979a-36fe-4faf-97de-ecd02e5e342c",
-  "d9d96af6-ce04-4d84-9f46-87b53876ea65",
-  "725add0b-85a3-4a47-ba37-7b8e58064c58",
-  "f54f90e8-52b2-46c8-a020-9d89260e677a",
-  "511b6838-b0e6-41c3-8c47-6c0dcbf35393",
+  "00000000-0000-0000-0000-000000000001",
 ]
 
 # Sample-aware dispatch ties (oxo-flow >= 0.31.0, issue #1090). Default "rule"
