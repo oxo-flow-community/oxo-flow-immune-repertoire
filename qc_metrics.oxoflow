@@ -35,6 +35,9 @@ description = "Aggregate per-sample repertoire QC metrics into qc/sample_metrics
 output = ["qc/sample_metrics.tsv"]
 log = "logs/sample_metrics.log"
 shell = """
+# Remove the previous table/temp before recomputing so a failed rerun cannot
+# leave an old qc/sample_metrics.tsv that looks complete.
+rm -f qc/sample_metrics.tsv qc/sample_metrics.tsv.tmp
 mkdir -p qc
 python scripts/sample_metrics.py \
   --results-root shards/shard1/results \

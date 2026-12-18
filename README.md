@@ -31,6 +31,7 @@ Per-sample outputs (`results/{cancer}/{barcode_12}/{sample_uuid}/`):
 |---|---|
 | `<barcode>.mixcr.clones.tsv` | MiXCR clones, all chains, `chain` column appended |
 | `<barcode>.mixcr.qc.json` | MiXCR QC report (`[]` for zero-clonotype samples) |
+| `<barcode>.mixcr.readinfo.tsv` | read length and library layout (`paired-end`/`single-end`) from the first primary alignment |
 | `<barcode>.trust4_airr.tsv` / `_cdr3.out` / `_report.tsv` | TRUST4 AIRR + native outputs |
 | `<barcode>.unified.tsv` | 15-column unified clonotype table (MiXCR + TRUST4) |
 | `<barcode>.*.done` | per-rule completion sentinels (see "Crash safety") |
@@ -57,7 +58,8 @@ shard.oxoflow         production shape: manifests/metadata.tsv + groups.tsv,
                       one working directory per cluster node
 qc_metrics.oxoflow    aggregate per-sample repertoire metrics
 setup.oxoflow         environment provisioning + tool self-checks
-pixi.toml             tool versions (mixcr 4.7.0, trust4 1.1.5, samtools)
+pixi.toml             exact tool pins (mixcr 4.7.0, trust4 1.1.5, samtools 1.25, python 3.12.16)
+pixi.lock             solved linux-64 closure for those pins
 scripts/              standardizer, comparators, metrics, Slurm driver,
                       cutover tooling, dashboard, node health probes,
                       stall probe, failure healer, multi-root merge, cleanup
@@ -112,6 +114,10 @@ The pipeline runs for weeks. oxo-flow's cluster backend treats *output
 existence* as completion, so a killed job that left a half-written file could
 be skipped forever. Every rule therefore declares a **sentinel written as its
 last action**; "all outputs exist" then means "the rule really finished".
+Before launch, each rule also clears its own stale outputs (undeclared
+per-chain exports, native/scratch files, old sentinels and result sentinels)
+so a rerun, zero-clone sample or failed job can never inherit files from a
+previous run.
 The driver additionally cancels leftover jobs from a previous generation and
 an output-count guard turns `rc=0` with missing samples into a retry. Details
 and the upstream analysis: `docs/oxoflow_issue_cluster_backend.md`,

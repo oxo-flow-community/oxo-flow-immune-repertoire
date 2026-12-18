@@ -10,7 +10,8 @@ excluded.
 
 - Input: GDC harmonized RNA-seq BAMs. Use the **genomic** BAM only; the
   chimeric BAM is a subset of it, and passing both double-counts reads.
-- Tools: MiXCR 4.7 (`rna-seq` preset) and TRUST4 1.1.5 (default mode).
+- Tools: MiXCR 4.7 (`rna-seq` preset), TRUST4 1.1.5 (default mode) and
+  samtools 1.25, pinned exactly in `pixi.toml` + `pixi.lock`.
 - Rules: `mixcr -> trust4 -> standardize -> cleanup`; outputs under
   `results/{cancer}/{barcode_12}/{sample}/`.
 - Every rule declares a **sentinel written last** (`.mixcr.done`,

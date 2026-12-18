@@ -39,7 +39,7 @@
   "license": "Apache-2.0",
   "installation": {
     "engine": "oxo-flow >= 0.31.0",
-    "toolchain": "pixi — mixcr 4.7.0, trust4 1.1.5, samtools",
+    "toolchain": "pixi — mixcr 4.7.0, trust4 1.1.5, samtools 1.25, python 3.12.16 (pinned in pixi.toml + pixi.lock)",
     "requirements": [
       "Slurm (sbatch/squeue/scancel) for the production shard layout",
       "TRUST4 references: reference/trust4/hg38_bcrtcr.fa and human_IMGT+C.fa (not committed)",

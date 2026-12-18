@@ -74,6 +74,29 @@ def manifest_ids(paths):
     return ids
 
 
+def unified_barcode(path):
+    """Barcode encoded in a `<barcode>.unified.tsv` filename."""
+    name = os.path.basename(path)
+    suffix = ".unified.tsv"
+    return name[:-len(suffix)] if name.endswith(suffix) else name
+
+
+def iter_sample_identities(sample_dir, path, rows, columns):
+    """Yield `(kind, value)` sample identities independent of data rows.
+
+    A header-only unified table (zero clonotypes) still represents a sample.
+    Its directory name (the sample UUID) and filename barcode must be tracked
+    even when there are no rows, so a duplicate across roots cannot slip past
+    row-level barcode checks.
+    """
+    yield "sample_dir", Path(sample_dir).name
+    file_barcode = unified_barcode(path)
+    if file_barcode:
+        yield "barcode", file_barcode
+    for row in rows:
+        yield "barcode", row[columns.index("barcode_28")]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--results-root", action="append", required=True)
@@ -87,17 +110,20 @@ def main():
     if not found:
         raise SystemExit("no unified.tsv found under the given roots")
 
-    seen = {}
+    seen_dirs = {}
+    seen_barcodes = {}
     out_rows = []
     per_tool = Counter()
     per_chain = Counter()
     for sample_dir, path in found.items():
         rows = read_rows(path)
+        for kind, ident in iter_sample_identities(sample_dir, path, rows, COLUMNS):
+            seen = seen_dirs if kind == "sample_dir" else seen_barcodes
+            if ident in seen and seen[ident] != path:
+                raise SystemExit(f"duplicate sample {kind} {ident}: "
+                                 f"{seen[ident]} and {path}")
+            seen[ident] = path
         for row in rows:
-            barcode = row[COLUMNS.index("barcode_28")]
-            if barcode in seen and seen[barcode] != path:
-                raise SystemExit(f"duplicate sample {barcode}: {seen[barcode]} and {path}")
-            seen[barcode] = path
             per_tool[row[COLUMNS.index("tool")]] += 1
             per_chain[row[COLUMNS.index("chain")]] += 1
         out_rows.extend(rows)

@@ -62,9 +62,11 @@ COLUMNS = [
 # A fixed x2 conversion is NOT applied here because MiXCR's unit is one read
 # for single-end libraries — the multiplier depends on read_layout, which the
 # mixcr rule writes to {barcode}.mixcr.readinfo.tsv (column 3). The unit is
-# therefore resolved per sample; `read_pair` is the safe default when the
-# readinfo file is missing (all 400 instances completed by 2026-11-27 were
-# paired-end).
+# therefore resolved per sample; `read_pair` is the compatibility fallback
+# when the readinfo file is missing (legacy tables; all 400 instances
+# completed by 2026-11-27 were paired-end). Both main.oxoflow and shard.oxoflow
+# now write readinfo.tsv for every run, so a single-end sample is never
+# silently labelled read_pair.
 COUNT_UNIT = {"mixcr": "read_pair", "trust4": "read"}
 
 
@@ -77,14 +79,17 @@ def read_layout(mixcr_path: str, barcode: str) -> str:
     """Read the layout column written by the mixcr rule (readinfo.tsv).
 
     The QC table reads the same file; keeping the two in sync means the
-    unified `count_unit` always matches the QC `read_layout` column.
+    unified `count_unit` always matches the QC `read_layout` column. Only the
+    two explicit layout strings are returned; missing/NA/malformed values
+    become "" so callers can distinguish "unknown" from a real layout.
     """
     path = os.path.join(os.path.dirname(os.path.abspath(mixcr_path)),
                         f"{barcode}.mixcr.readinfo.tsv")
     try:
         with open(path, newline="") as f:
             row = next(csv.reader(f, delimiter="\t"))
-        return row[2].strip().lower()
+        layout = row[2].strip().lower()
+        return layout if layout in ("single-end", "paired-end") else ""
     except (OSError, StopIteration, IndexError):
         return ""
 

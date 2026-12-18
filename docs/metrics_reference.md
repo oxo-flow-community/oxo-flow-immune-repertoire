@@ -73,6 +73,12 @@ test set: OV 33% IGH (B-rich), HNSC 10% TRB (T-skewed, IGH low).
 | `chimeric_analyzed` | `yes` only for pre-cutover samples with `has_chimeric=1` (the pre-C1 workflow ran `samtools merge genomic+chimeric`); `unknown` for `legacy` sentinels (they may predate C1); `no` for every current sample. This is the correct detection-sensitivity covariate |
 | `mixcr_generation` | provenance of the MiXCR table: `current` = produced by the rule definition now in the repository; `pre-cutover` = produced by the earlier local-mode workflow and carried across the cluster-backend cutover with a backfilled sentinel; `legacy` = a sentinel that is neither `mixcr-v2…` nor `backfilled` (pre-C1 clusters wrote `date -Is ok`); `unknown` = sentinel absent. **The generations are NOT identical**: pre-cutover samples with `has_chimeric=1` aligned a merged genomic+chimeric BAM; current samples align the genomic BAM only. The preset/filters (`rna-seq --species hsa --assemble-longest-contigs`, primary-alignment-only `-F 0x900`) are shared, but input composition differs — do not pool the generations without stratifying, and never mix archived pre-cutover/legacy tables into a current cohort. Run `backfill_sentinels.sh` on legacy samples before analysis |
 
+> **Invalid read counts (2026-12 audit):** missing, blank, `NA`, non-numeric,
+> negative or non-finite `read_count` values are treated as 0 reads (never
+> coerced to 1). Zero-count rows are excluded from richness, diversity, chain
+> fractions and read-weighted CDR3 length; `*_clonotypes_raw` still reports the
+> raw row count.
+
 ### 原始表的结构事实（2026-11-22 独立复核确认）
 
 - **读数加权 ≠ 克隆计数加权**：按读数份额，**IGK 在 20/20 个样本中是第一链**；
