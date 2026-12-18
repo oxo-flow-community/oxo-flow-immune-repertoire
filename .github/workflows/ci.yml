@@ -11,13 +11,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install oxo-flow (latest release tarball)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install oxo-flow 0.36.1 (pinned release tarball + SHA-256)
+        env:
+          OXO_FLOW_VERSION: v0.36.1
+          OXO_FLOW_SHA256: bd5bd067a211aea105c5c8ddb33ab4e17fa243f7a1b9669b13aed504775b158f
         run: |
           curl -fL -o oxo-flow.tar.gz \
-            https://github.com/Traitome/oxo-flow/releases/latest/download/oxo-flow-latest-x86_64-unknown-linux-gnu.tar.gz
+            "https://github.com/Traitome/oxo-flow/releases/download/${OXO_FLOW_VERSION}/oxo-flow-${OXO_FLOW_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${OXO_FLOW_SHA256}  oxo-flow.tar.gz" | sha256sum -c -
           tar xzf oxo-flow.tar.gz
           sudo mv oxo-flow /usr/local/bin/
-          oxo-flow --version
+          oxo-flow --version | grep -F "${OXO_FLOW_VERSION#v}"
 
       - name: Validate, lint, dry-run
         run: ./test/run.sh
@@ -29,3 +37,6 @@ jobs:
           python3 -I test/sample_metrics_selftest.py
           python3 -I test/verify_batch_zero_clone_selftest.py
           python3 -I test/merge_all_samples_selftest.py
+          python3 -I test/rule_shells_selftest.py
+          python3 -I test/pins_metadata_selftest.py
+          python3 -I test/python_mutations_selftest.py

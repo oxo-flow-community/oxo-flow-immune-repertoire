@@ -65,6 +65,23 @@ def safe_float(x, default=0.0):
         return default
 
 
+def read_count_value(raw):
+    """Non-negative integer read count; missing/non-numeric/negative -> 0.
+
+    A read count is never negative, and a blank/NA/non-numeric/NaN/inf value
+    must not be inflated to one read. The pre-2026-12 `max(1, ...)` coercion
+    did exactly that, fabricating reads and distorting fractions, diversity and
+    the chain-specific thresholds. Valid positive values are truncated to int.
+    """
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(val) or val <= 0:
+        return 0
+    return int(val)
+
+
 def count_unit_for_layout(layout):
     """Unified-table unit for a MiXCR sample: pairs on PE, reads on SE.
 
@@ -83,17 +100,24 @@ def cdr3_fraction(reads, total_reads, layout):
     TRUST4's consensus_count counts reads. Convert the denominator by the
     library layout (x2 for paired-end, x1 for single-end) rather than dividing
     reads by pairs (which would inflate the fraction ~2x). Empty when the
-    layout is unknown — a wrong denominator is worse than a missing value.
+    layout or total is unknown — a wrong denominator is worse than a missing
+    value. A present-but-invalid `reads` value contributes 0, never 1.
     """
-    if reads == "" or not total_reads:
+    if reads == "" or reads is None:
+        return ""
+    try:
+        total = float(total_reads)
+    except (TypeError, ValueError):
+        return ""
+    if not math.isfinite(total) or total <= 0:
         return ""
     if layout == "paired-end":
-        denom = total_reads * 2
+        denom = total * 2
     elif layout == "single-end":
-        denom = total_reads
+        denom = total
     else:
         return ""
-    return round(safe_float(reads) / denom, 10)
+    return round(read_count_value(reads) / denom, 10)
 
 
 def bam_size_gb(row):
@@ -194,13 +218,17 @@ def diversity_block(counts):
     if not counts:
         return {"clonotypes": "", "cdr3_reads": "", "clonality": "", "gini": "",
                 "top_clone_frac": "", "mean_cdr3_nt": ""}
-    total = sum(counts)
+    positive = [c for c in counts if c > 0]
+    total = sum(positive)
+    if not positive or total <= 0:
+        return {"clonotypes": 0, "cdr3_reads": 0, "clonality": 0.0, "gini": 0.0,
+                "top_clone_frac": 0.0, "mean_cdr3_nt": ""}
     return {
-        "clonotypes": len([c for c in counts if c > 0]),
+        "clonotypes": len(positive),
         "cdr3_reads": total,
-        "clonality": max(0.0, round(clonality(counts), 4)),  # avoid -0.0
-        "gini": max(0.0, round(gini(counts), 4)),
-        "top_clone_frac": round(max(counts) / total, 4) if total else 0.0,
+        "clonality": max(0.0, round(clonality(positive), 4)),  # avoid -0.0
+        "gini": max(0.0, round(gini(positive), 4)),
+        "top_clone_frac": round(max(positive) / total, 4),
         "mean_cdr3_nt": "",
     }
 
@@ -219,18 +247,21 @@ def tool_block(rows, depth):
 
     productive = [r for r in rows if is_productive(r)]
     def counts_of(subset):
-        return [max(1, int(safe_float(r.get("read_count"), 0))) for r in subset]
+        return [read_count_value(r.get("read_count")) for r in subset]
 
     all_counts = counts_of(rows)
     prod_counts = counts_of(productive)
     block = diversity_block(prod_counts)
 
     # read-weighted CDR3 length on productive rows (review M7: an unweighted
-    # mean is dragged down by singletons)
-    lens = [(len(r["cdr3_nt"]), max(1, int(safe_float(r.get("read_count"), 0))))
+    # mean is dragged down by singletons). Zero/invalid read counts carry no
+    # weight; drop them instead of inventing one read, and guard the empty sum.
+    lens = [(len(r["cdr3_nt"]), read_count_value(r.get("read_count")))
             for r in productive if r.get("cdr3_nt")]
-    block["mean_cdr3_nt"] = (round(sum(l * w for l, w in lens) / sum(w for _, w in lens), 1)
-                             if lens else "")
+    lens = [(length, weight) for length, weight in lens if weight > 0]
+    total_weight = sum(weight for _, weight in lens)
+    block["mean_cdr3_nt"] = (round(sum(l * w for l, w in lens) / total_weight, 1)
+                             if total_weight else "")
     block["clonotypes_raw"] = len(rows)
 
     rare, did = rarefy(prod_counts, depth) if depth else (prod_counts, False)
@@ -248,7 +279,7 @@ def tool_block(rows, depth):
 
     per_chain = defaultdict(int)
     for r in rows:
-        per_chain[r.get("chain", "")] += max(1, int(safe_float(r.get("read_count"), 0)))
+        per_chain[r.get("chain", "")] += read_count_value(r.get("read_count"))
     total = sum(all_counts)
     for c in CHAIN_ORDER:
         block[f"frac_{c}"] = round(per_chain.get(c, 0) / total, 4) if total else 0.0
@@ -258,7 +289,7 @@ def tool_block(rows, depth):
     # read-weighted *_frac columns above include non-productive rows.
     per_chain_prod = defaultdict(int)
     for r in productive:
-        per_chain_prod[r.get("chain", "")] += max(1, int(safe_float(r.get("read_count"), 0)))
+        per_chain_prod[r.get("chain", "")] += read_count_value(r.get("read_count"))
     for c in CHAIN_ORDER:
         block[f"{c}_cdr3_reads"] = per_chain_prod.get(c, 0)
     return block
@@ -315,7 +346,10 @@ def read_info(sample_dir, barcode):
     try:
         with open(path, newline="") as f:
             row = next(csv.reader(f, delimiter="\t"))
-        return row[1], row[2]
+        layout = row[2].strip().lower()
+        if layout not in ("paired-end", "single-end"):
+            layout = ""
+        return row[1], layout
     except (OSError, StopIteration, IndexError):
         return "", ""
 

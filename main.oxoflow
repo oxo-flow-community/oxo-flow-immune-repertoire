@@ -2,17 +2,22 @@
 # Lives at the PROJECT ROOT (oxo-flow resolves relative paths against this file).
 #
 # Per sample (sample domain from [workflow] metadata_file + [[sample_groups]]):
-#   mixcr        : MiXCR rna-seq preset DIRECTLY on BAM (needs MI_LICENSE via
-#                  shell_prelude). Chimeric BAM merged first when present.
+#   mixcr        : MiXCR rna-seq preset DIRECTLY on the genomic BAM (needs
+#                  MI_LICENSE via shell_prelude); primary alignments only.
 #                  (GDC BAMs lack 0x40/0x80 READ1/READ2 flags, so a FASTQ
 #                  intermediate via `samtools fastq` is NOT viable — MiXCR's
 #                  own BAM reader pairs by QNAME instead. Verified 2026-11-14.)
-#   trust4       : TRUST4 de novo directly on BAM(s) (independent branch, parallel)
+#   trust4       : TRUST4 de novo directly on the genomic BAM (independent branch, parallel)
 #   standardize  : normalize both tools to the unified clonotype schema
 #
-# Long-term artifacts: .clones.tsv / .report.json / _cdr3.out / _report.tsv /
-# .unified.tsv under results/{cancer}/{barcode_12}/{sample}/. Intermediates
-# (.vdjca/.clna, merged tmp BAMs) live under tmp/ or the results sample dir.
+# Long-term artifacts: .clones.tsv / .qc.json / .readinfo.tsv / _cdr3.out /
+# _report.tsv / _airr.tsv / .unified.tsv under
+# results/{cancer}/{barcode_12}/{sample}/. Intermediates (.vdjca/.clna, primary
+# tmp BAMs) live under tmp/ or the results sample dir.
+#
+# Keep this rule behavior in parity with shard.oxoflow: production runs
+# shard.oxoflow, while main.oxoflow is the catalogue/example shape. Outputs,
+# stale-output cleanup, ambiguous-chain handling and readinfo are identical.
 #
 # Gates: oxo-flow validate|dry-run|lint main.oxoflow
 # Run:   oxo-flow run main.oxoflow -j 2 --provenance
@@ -51,15 +56,16 @@ shell_prelude = "set -euo pipefail; [ -f $HOME/.config/tcga-mixcr/env ] && . $HO
 [[rules]]
 name = "mixcr"
 # 4 threads x 5 concurrent per node = 20 CPUs (the hard per-node policy).
-# Measured 2026-11-16: MiXCR uses ~96% of its thread allocation (7.7/8 cores),
-# so 5 x 4-thread jobs fill ~19/20 cores vs 15.4 with 2 x 8-thread jobs —
-# ~25% more throughput. 48G x 5 = 240G, inside <node>'s 257G.
+# 64G, not 48G (2026-11-17): 17 GB OV BAMs aborted at ~6% alignment with
+# -Xmx32g — MiXCR needs -Xmx40g and the JVM heap must fit together with the
+# primary BAM page cache charged to the same cgroup (40G + ~17G < 64G).
 resources = { threads = 4, memory = "64G" }
 priority = 30
-description = "MiXCR rna-seq preset on BAM: align/assemble/extend clonotypes (CDR3-centric); merges chimeric BAM first when present"
+description = "MiXCR rna-seq preset on the genomic BAM only (the chimeric BAM is a subset of it); primary alignments only"
 output = [
   "results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.mixcr.clones.tsv",
   "results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.mixcr.qc.json",
+  "results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.mixcr.readinfo.tsv",
   # COMPLETION SENTINEL, written as the last action. The cluster backend
   # treats "all declared outputs exist" as rule completion; a job killed
   # mid-run may already have written a partial clones.tsv/qc.json (T3d,
@@ -69,6 +75,16 @@ output = [
 ]
 log = "logs/{sample}.mixcr.log"
 shell = """
+PREFIX=results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.mixcr
+# Clean EVERYTHING this rule may have written before (reviews H9/M2): MiXCR
+# appends to *report.txt/json, and a stale .clones_*.tsv would be merged into
+# the new clones.tsv (17/39 old samples had concatenated, invalid report JSON
+# and one had an empty-chain .clones_.tsv leak into TRA). Remove the sentinel
+# first so a failed re-run can never look complete.
+rm -f $PREFIX.done $PREFIX.clones.tsv $PREFIX.clones_*.tsv $PREFIX.clones_.tsv \
+      $PREFIX.*.report.json $PREFIX.*.report.txt $PREFIX.qc.json \
+      $PREFIX.readinfo.tsv $PREFIX.alignments.vdjca \
+      $PREFIX.partial_assemblies.clna $PREFIX.contigs.clns
 mkdir -p results/{meta.cancer_type}/{meta.barcode_12}/{sample} tmp/{sample}/mixcr
 # Project rule (AGENTS.md §1.3): TMPDIR MUST be under the project — /tmp is a
 # 70G root partition and MiXCR's JVM temp on big samples fills it (live failure
@@ -101,9 +117,23 @@ RAW_BAM={meta.bam_genomic}
 # records of the SAME physical read — keeping them could inflate clonotype
 # counts. Whether MiXCR's BAM reader skips them internally is unverified, so
 # we enforce it explicitly.
-samtools view -@ {threads} -b -F 0x900 -o "$TMPDIR"/primary.bam $RAW_BAM
-PREFIX=results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.mixcr
-rm -f $PREFIX.done
+samtools view -@ {threads} -b -F 0x900 -o "$TMPDIR"/primary.bam "$RAW_BAM"
+# read length / layout (review H2): TCGA mixes 76 bp single-end and 48 bp
+# paired-end; both drive extraction efficiency, so record them per sample.
+# `head -1` closes the pipe and samtools dies with SIGPIPE — under the
+# workflow's `set -o pipefail` that made the whole pipeline "fail" and the
+# fallback wrote NA for every sample (observed live 2026-11-17). Toggle
+# pipefail around the capture instead of trusting the exit status.
+set +o pipefail
+FIRST_REC=$(samtools view -F 0x904 "$RAW_BAM" 2>/dev/null | head -1)
+set -o pipefail
+{
+  if [ -n "$FIRST_REC" ]; then
+    printf '%s\n' "$FIRST_REC" | awk -v s="{sample}" 'BEGIN{OFS="\t"}{print s, length($10), (($2 % 2 == 1)?"paired-end":"single-end"), $2}'
+  else
+    printf '{sample}\tNA\tNA\tNA\n'
+  fi
+} > results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.mixcr.readinfo.tsv
 mixcr -Xmx40g analyze rna-seq --species hsa --assemble-longest-contigs \
   --force-overwrite \
   -t {threads} \
@@ -127,10 +157,17 @@ else
   { head -1 "${parts[0]}" | sed 's/$/\tchain/';
     for f in "${parts[@]}"; do
       ch=$(basename "$f" .tsv); ch=${ch##*.clones_}
+      # an empty chain suffix means the clone could not be assigned to one
+      # locus (chimeric/ambiguous V-J); it must not be silently filed under
+      # whichever chain its V gene prefix suggests (review M2)
+      if [ -z "$ch" ]; then ch="ambiguous"; fi
       tail -n +2 "$f" | sed "s/$/\t$ch/"
     done; } > $PREFIX.clones.tsv
 fi
-echo "$(date -Is) ok" > $PREFIX.done
+# Sentinel records the parameters that define this generation (review H3):
+# without them sample_metrics could not tell an 8-thread/32G pre-cutover file
+# from a current 4-thread/40G one.
+echo "mixcr-v2 genomic-only threads={threads} xmx=40g $(date -Is)" > $PREFIX.done
 # Reclaim this rule's scratch immediately (10-20 GB/sample). The supervisor's
 # two-stage sweep existed precisely because mixcr runs for every sample before
 # any trust4 rule; under the cluster backend nothing else would clean this
@@ -148,7 +185,7 @@ resources = { threads = 4, memory = "24G" }
 # mixcr starved, no unified produced). The ladder below runs the long pole
 # first and lets each sample's downstream stages jump ahead once ready.
 priority = 20
-description = "TRUST4 de novo repertoire reconstruction from BAM(s)"
+description = "TRUST4 de novo repertoire reconstruction from the genomic BAM"
 output = [
   "results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.trust4_cdr3.out",
   "results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.trust4_report.tsv",
@@ -158,18 +195,22 @@ output = [
 ]
 log = "logs/{sample}.trust4.log"
 shell = """
+P=results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.trust4
+# Remove ALL old outputs and scratch before launch (reviews H9/M2): a rerun
+# that exits 0 without writing (zero-clone) or writes only part of the tables
+# must never expose stale files to the `[ -s "$f" ]` checks and sentinel below.
+# The prefix is scoped to this barcode's .trust4 files only.
+rm -f -- "$P.done" "$P"_*
 mkdir -p results/{meta.cancer_type}/{meta.barcode_12}/{sample} tmp/{sample}/trust4
 export TMPDIR=$PWD/tmp/{sample}/trust4
 mkdir -p "$TMPDIR"
 EXTRA=""
 # run-trust4 reads only $bamFiles[0]; a second -b was silently ignored
 # (review C1). One input, one meaning.
-P=results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.trust4
-rm -f $P.done
-run-trust4 -b {meta.bam_genomic} $EXTRA \
+run-trust4 -b "{meta.bam_genomic}" $EXTRA \
   -f reference/trust4/hg38_bcrtcr.fa \
   --ref reference/trust4/human_IMGT+C.fa \
-  -o $P \
+  -o "$P" \
   -t {threads} --clean 1 --abnormalUnmapFlag 2>&1 | tee -a logs/{sample}.trust4.log
 # ZERO-CLONOTYPE SAMPLE tolerance (same rationale as the mixcr rule): TRUST4
 # writes no AIRR file when nothing is assembled. Emit header-only outputs so
@@ -184,7 +225,7 @@ done
 # interrupted; at production scale (~100-200 MB each x 2,781 samples) they
 # would silently fill results/. Declared outputs are kept.
 rm -f "$P"_toassemble.fq "$P"_assembly.fa
-echo "$(date -Is) ok" > $P.done
+echo "$(date -Is) ok" > "$P.done"
 rm -rf "$TMPDIR"
 """
 
@@ -210,7 +251,7 @@ log = "logs/{sample}.standardize.log"
 # depends_on = ["mixcr", ...] expands to ALL instances of that rule and
 # creates a group-wide barrier — one failed sample blocked 5,562 downstream
 # rules in the 2026-11-16 canary (expand.rs:1053-1067). Do not re-add.
-shell = "python scripts/standardize_clonotypes.py --mixcr {input[0]} --trust4-airr {input[1]} --barcode {meta.barcode_28} --cancer {meta.cancer_type} --output {output[0]} && echo \"$(date -Is) ok\" > {output[1]}"
+shell = "rm -f {output[1]}; python scripts/standardize_clonotypes.py --mixcr {input[0]} --trust4-airr {input[1]} --barcode {meta.barcode_28} --cancer {meta.cancer_type} --output {output[0]} && echo \"$(date -Is) ok\" > {output[1]}"
 
 # --- disk hygiene: reclaim per-sample scratch after the join ----------------
 
@@ -229,17 +270,27 @@ log = "logs/{sample}.cleanup.log"
 # creates a group-wide barrier — one failed sample blocked 5,562 downstream
 # rules in the 2026-11-16 canary (expand.rs:1053-1067). Do not re-add.
 shell = """
-# Scratch (primary.bam / merged.bam) is 10-20 GB per sample; §1.3a requires
-# every rule that materialises a big transient file to clean it up itself.
-# Guard the target so an empty/unexpanded {sample} can never widen the rm.
+# Scratch (primary.bam) is 10-20 GB per sample; §1.3a requires every rule
+# that materialises a big transient file to clean it up itself.
+# Validate the sample identifier BEFORE interpolating it into any path: a
+# value like `../x` or `a/b` must never widen the recursive rm below to a
+# directory outside tmp/. Only one safe path component is accepted (UUID /
+# TCGA-style names); `.`, `..`, leading dot/dash and all separators are refused.
+SAMPLE="{sample}"
+case "$SAMPLE" in
+  ''|.|..|.*|-*|*[!A-Za-z0-9._-]*)
+    echo "refusing unsafe sample name: '$SAMPLE'" >&2; exit 1 ;;
+esac
+# Clear the previous completion marker so a failed re-run cannot look clean.
+rm -f "{output[0]}"
 # Integrity gate: never delete a sample's scratch unless its unified table
 # carries the canonical header (a truncated file must not pass as complete).
 head -1 results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.unified.tsv \
   | grep -q '^barcode_28' || { echo "unified header missing — keeping scratch" >&2; exit 1; }
-D=tmp/{sample}
+D="tmp/$SAMPLE"
 case "$D" in
-  tmp/?*) rm -rf "$D" ;;
+  "tmp/$SAMPLE") rm -rf -- "$D" ;;
   *) echo "refusing to delete unexpected path: $D" >&2; exit 1 ;;
 esac
-echo "$(date -Is) removed $D" > {output[0]}
+echo "$(date -Is) removed $D" > "{output[0]}"
 """

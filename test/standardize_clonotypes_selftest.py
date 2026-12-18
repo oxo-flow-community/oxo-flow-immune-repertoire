@@ -73,7 +73,12 @@ def read_rows(path):
         return list(csv.DictReader(f, delimiter="\t"))
 
 
+TOTAL = 0
+
+
 def check(failures, name, got, expected):
+    global TOTAL
+    TOTAL += 1
     status = "PASS" if got == expected else "FAIL"
     if got != expected:
         failures += 1
@@ -93,6 +98,23 @@ def main():
                      sc.count_unit_for_layout("paired-end"), "read_pair")
     failures = check(failures, "SE -> read",
                      sc.count_unit_for_layout("single-end"), "read")
+    with tempfile.TemporaryDirectory() as td:
+        mixcr = os.path.join(td, f"{BARCODE}.mixcr.clones.tsv")
+        readinfo = os.path.join(td, f"{BARCODE}.mixcr.readinfo.tsv")
+        failures = check(failures, "missing readinfo -> unknown layout",
+                         sc.read_layout(mixcr, BARCODE), "")
+        with open(readinfo, "w") as f:
+            f.write("u\t75\tNA\tNA\n")
+        failures = check(failures, "NA readinfo -> unknown layout",
+                         sc.read_layout(mixcr, BARCODE), "")
+        with open(readinfo, "w") as f:
+            f.write("u\t75\tSINGLE-END\t16\n")
+        failures = check(failures, "single-end readinfo normalized",
+                         sc.read_layout(mixcr, BARCODE), "single-end")
+        with open(readinfo, "w") as f:
+            f.write("u\t75\tweird\t16\n")
+        failures = check(failures, "malformed layout -> unknown",
+                         sc.read_layout(mixcr, BARCODE), "")
     rows = [
         {"tool": "mixcr", "chain": "TRB", "read_count": 3, "clone_fraction": ""},
         {"tool": "mixcr", "chain": "TRB", "read_count": 7, "clone_fraction": ""},
@@ -141,7 +163,7 @@ def main():
             failures = check(failures, f"{layout} stale tmp removed",
                              os.path.exists(stale), False)
 
-    total = 16
+    total = TOTAL
     print(f"{total - failures}/{total} cases pass")
     return 1 if failures else 0
 
