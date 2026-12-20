@@ -42,8 +42,11 @@ import time
 # quoting such a field is read as an *open* quote that swallows every following
 # line up to the next `"`. Observed on real TCGA output (2026-12-12): one
 # sample silently lost 141 clones and a second aborted at the default
-# 131072-byte cap. parse_mixcr therefore reads with QUOTE_NONE; the cap is
-# raised as defence in depth (merge_all_samples.py does the same).
+# 131072-byte cap. parse_mixcr therefore reads with QUOTE_NONE;
+# parse_trust4_airr does the same for consistency (AIRR columns cannot
+# start with a quote today, but the format is plain TSV all the same).
+# The cap is raised as defence in depth (merge_all_samples.py does the
+# same).
 csv.field_size_limit(10**9)
 
 COLUMNS = [
@@ -197,7 +200,8 @@ def parse_trust4_airr(path, barcode, cancer):
     """
     rows = []
     with open(path, newline="") as f:
-        for r in csv.DictReader(f, delimiter="\t"):
+        for r in csv.DictReader(f, delimiter="\t",
+                          quoting=csv.QUOTE_NONE):
             aa = (r.get("junction_aa") or "").strip()
             nt = (r.get("junction") or "").strip()
             if (not aa or aa == "*") and (not nt or nt == "*"):
