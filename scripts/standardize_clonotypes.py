@@ -37,6 +37,15 @@ import re
 import sys
 import time
 
+# MiXCR's TSV is plain tab-separated, not RFC-4180 CSV: a quality string can
+# legitimately start with `"` (Phred 1), and with the csv module's default
+# quoting such a field is read as an *open* quote that swallows every following
+# line up to the next `"`. Observed on real TCGA output (2026-12-12): one
+# sample silently lost 141 clones and a second aborted at the default
+# 131072-byte cap. parse_mixcr therefore reads with QUOTE_NONE; the cap is
+# raised as defence in depth (merge_all_samples.py does the same).
+csv.field_size_limit(10**9)
+
 COLUMNS = [
     "barcode_28", "barcode_15", "barcode_12", "cancer_type", "tool", "chain",
     "cdr3_nt", "cdr3_aa", "v_gene", "j_gene", "c_gene",
@@ -140,7 +149,8 @@ def first_hit(field: str) -> str:
 def parse_mixcr(path, barcode, cancer, count_unit=COUNT_UNIT["mixcr"]):
     rows = []
     with open(path, newline="") as f:
-        reader = csv.DictReader(f, delimiter="\t")
+        reader = csv.DictReader(f, delimiter="\t",
+                              quoting=csv.QUOTE_NONE)
         for r in reader:
             v = strip_allele(first_hit(r.get("allVHitsWithScore", "")))
             j = strip_allele(first_hit(r.get("allJHitsWithScore", "")))

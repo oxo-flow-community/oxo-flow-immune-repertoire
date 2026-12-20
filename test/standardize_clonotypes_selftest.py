@@ -163,6 +163,50 @@ def main():
             failures = check(failures, f"{layout} stale tmp removed",
                              os.path.exists(stale), False)
 
+    # --- oversized MiXCR field ---
+    # A clone assembled from many low-abundance reads packs every target
+    # sequence into one field; it must not trip the csv module's field cap.
+    with tempfile.TemporaryDirectory() as td:
+        mixcr = os.path.join(td, f"{BARCODE}.mixcr.clones.tsv")
+        airr = os.path.join(td, "airr.tsv")
+        header = MIXCR_HEADER + ["targetSequences"]
+        with open(mixcr, "w", newline="") as f:
+            w = csv.writer(f, delimiter="\t", lineterminator="\n")
+            w.writerow(header)
+            w.writerow(["TRB", "TRBV28(100)", "TRBJ1-1(100)", "TRBC1(100)",
+                        "CASSLGQAYEQYF",
+                        "TGTGCCAGCAGCTTGGGACAGGCCTACGAGCAGTACTTC",
+                        "10.0", "N" * 200_000])
+        write_airr(airr, [])
+        out = run_cli(td)
+        failures = check(failures, "oversized field parsed",
+                         len(read_rows(out)) > 0, True)
+
+    # --- a field that STARTS with a double quote must not swallow the rows
+    # after it (a quality string can begin with `"` = Phred 1) ---
+    with tempfile.TemporaryDirectory() as td:
+        mixcr = os.path.join(td, f"{BARCODE}.mixcr.clones.tsv")
+        airr = os.path.join(td, "airr.tsv")
+        header = MIXCR_HEADER + ["targetQualities"]
+        row1 = ["TRB", "TRBV28(100)", "TRBJ1-1(100)", "TRBC1(100)",
+                "CASSLGQAYEQYF", "TGTGCCAGCAGCTTGGGACAGGCCTACGAGCAGTACTTC",
+                "10.0"]
+        row2 = ["IGH", "IGHV1-2(100)", "IGHJ4(100)", "IGHM(100)",
+                "CARDW", "TGTGCGAGAGACTGG", "7.0"]
+        # written by hand: MiXCR emits plain TSV, so the quote stays literal
+        with open(mixcr, "w", newline="") as f:
+            f.write("\t".join(header) + "\n")
+            f.write("\t".join(row1 + ['"#NNNNJJJJ']) + "\n")
+            f.write("\t".join(row2 + ["IIIII[[[["]) + "\n")
+        write_airr(airr, [])
+        out = run_cli(td)
+        got = {r["chain"]: r for r in read_rows(out) if r["tool"] == "mixcr"}
+        failures = check(failures, "quote-led field keeps both rows",
+                         sorted(got), ["IGH", "TRB"])
+        failures = check(failures, "quote-led field keeps row values",
+                         (got["TRB"]["cdr3_aa"], got["IGH"]["cdr3_aa"]),
+                         ("CASSLGQAYEQYF", "CARDW"))
+
     total = TOTAL
     print(f"{total - failures}/{total} cases pass")
     return 1 if failures else 0
