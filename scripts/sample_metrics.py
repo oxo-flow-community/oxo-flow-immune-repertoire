@@ -50,6 +50,7 @@ import math
 import os
 import random
 import sys
+import tempfile
 from collections import defaultdict
 
 CHAIN_ORDER = ["IGH", "IGK", "IGL", "TRA", "TRB", "TRD", "TRG"]
@@ -326,18 +327,59 @@ def mixcr_total_reads(align_report_json):
     return best
 
 
-def generation_of(sample_dir, barcode):
-    """Derive the MiXCR generation from what the sentinel actually says."""
-    try:
-        with open(os.path.join(sample_dir, f"{barcode}.mixcr.done")) as f:
-            text = f.read().strip()
-    except OSError:
-        return "unknown"
+def classify_generation(text):
+    """Classify a MiXCR sentinel string (shared with verify_batch provenance).
+
+    current = current ``mixcr-v2...`` rule, pre-cutover = ``backfilled...``
+    sentinel, legacy = any other pre-C1 sentinel. Callers map an absent file to
+    ``unknown`` before calling this helper.
+    """
+    text = (text or "").strip()
     if text.startswith("backfilled"):
         return "pre-cutover"
     if text.startswith("mixcr-v2"):
         return "current"
     return "legacy"
+
+
+def generation_of(sample_dir, barcode):
+    """Derive the MiXCR generation from what the sentinel actually says."""
+    try:
+        with open(os.path.join(sample_dir, f"{barcode}.mixcr.done")) as f:
+            text = f.read()
+    except OSError:
+        return "unknown"
+    return classify_generation(text)
+
+
+def write_table_atomic(path, rows):
+    """Write the metrics TSV via a same-directory temp file and os.replace.
+
+    A partial write (disk full, killed writer, exception mid-row) never
+    becomes visible at ``path``; the temp file is removed on failure so stale
+    debris cannot be mistaken for a completed table.
+    """
+    if not rows:
+        raise ValueError("write_table_atomic requires at least one row")
+    out_dir = os.path.dirname(os.path.abspath(path))
+    os.makedirs(out_dir, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(
+        prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=out_dir)
+    try:
+        with os.fdopen(fd, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()),
+                                    delimiter="\t", lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def read_info(sample_dir, barcode):
@@ -454,11 +496,7 @@ def main():
         print("no completed samples found", file=sys.stderr)
         return 1
     out_rows.sort(key=lambda r: (r["cancer_type"], r["barcode_28"]))
-    with open(args.output, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(out_rows[0].keys()),
-                           delimiter="\t", lineterminator="\n")
-        w.writeheader()
-        w.writerows(out_rows)
+    write_table_atomic(args.output, out_rows)
     print(f"wrote {args.output}: {len(out_rows)} samples x {len(out_rows[0])} metrics")
     return 0
 

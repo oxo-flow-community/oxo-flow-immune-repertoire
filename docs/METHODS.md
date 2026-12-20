@@ -198,7 +198,9 @@ complete input.
 ### 5.2 Cross-Method Validation (MiXCR vs TRUST4)
 
 **Per-sample comparison**:
-- **CDR3 overlap**: Jaccard index of top-100 CDR3 amino acid sequences
+- **CDR3 overlap**: Jaccard index of top-100 **unique** CDR3 amino acid
+  sequences (dedupe-first by best read count, shared by `compare_tools.py` and
+  `verify_batch.py`)
   - Expected: > 0.5 (tools agree on abundant clonotypes)
   - Low overlap may indicate: low immune infiltration, hypermutated BCRs, or technical artifacts
 

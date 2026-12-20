@@ -4,7 +4,7 @@
 Checks every sample that has a `*.unified.tsv`:
 
   A. completeness   all declared outputs + completion sentinels + cleanup marker
-  B. provenance     what the mixcr sentinel says (current vs pre-cutover)
+  B. provenance     what the mixcr sentinel says (current / pre-cutover / legacy / unknown)
   C. conservation   the unified table must reproduce EXACTLY the rows the
                     production parser derives from the two source files, as a
                     multiset (no lost/duplicated/altered rows). Reuses the
@@ -14,11 +14,12 @@ Checks every sample that has a `*.unified.tsv`:
                     agrees with the V-gene prefix; barcodes match the path;
                     counts are non-negative integers; clone_count == read_count
                     for MiXCR (by design).
-  E. cross-tool     Jaccard (top-100 productive CDR3 aa), Spearman (V-gene
-                    usage) and Pearson on log clone_fraction of shared CDR3s,
-                    all per chain. Reported, not gated — the expected range is
-                    biological, not fixed. Read counts are never compared
-                    across tools (pair vs read; locus-dependent ratio).
+  E. cross-tool     Jaccard (top-100 UNIQUE productive CDR3 aa, dedupe-first),
+                    Spearman (V-gene usage) and Pearson on log clone_fraction
+                    of shared CDR3s, all per chain. Reported, not gated — the
+                    expected range is biological, not fixed. Read counts are
+                    never compared across tools (pair vs read; locus-dependent
+                    ratio).
 
 Exit status: 0 if every sample passes A-D, 1 otherwise.
 Stdlib only.
@@ -37,6 +38,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import standardize_clonotypes as sc  # noqa: E402  (production parser, reused on purpose)
+import repertoire_sets as rs  # noqa: E402  (shared dedupe-first top-N)
+import sample_metrics as sm  # noqa: E402  (shared sentinel-generation classification)
 
 COLUMNS = sc.COLUMNS
 
@@ -130,14 +133,23 @@ def check_completeness(sample_dir, barcode):
 
 
 def provenance(sample_dir, barcode):
+    """Classify the MiXCR sentinel exactly like sample_metrics.generation_of().
+
+    Returns current / pre-cutover / legacy / unknown.  A pre-cutover sentinel
+    starts with ``backfilled``; a current one starts with ``mixcr-v2``; older
+    cluster sentinels (e.g. ``date -Is ok``) are legacy; an absent sentinel is
+    unknown.  Keeping this in sync with sample_metrics avoids labelling a
+    legacy genomic+chimeric or pre-C1 table as current in verification reports.
+    """
     path = os.path.join(sample_dir, f"{barcode}.mixcr.done")
     try:
         with open(path) as f:
-            text = f.read().strip()
+            text = f.read()
     except OSError:
         return "unknown", ""
-    kind = "backfilled" if text.lower().startswith("backfilled") else "current"
-    return kind, text.splitlines()[0] if text else ""
+    stripped = text.strip()
+    kind = sm.classify_generation(stripped)
+    return kind, stripped.splitlines()[0] if stripped else ""
 
 
 def check_conservation(sample_dir, barcode, cancer, actual):
@@ -263,20 +275,14 @@ def pearson(xs, ys):
 
 
 def is_productive_cdr3(row):
-    """Complete, in-frame CDR3aa (same rule as sample_metrics.is_productive).
+    """Complete, in-frame CDR3aa (shared with compare_tools/sample_metrics).
 
     Cross-tool agreement must not be computed on frameshift (`_`) or stop (`*`)
     rows: they are mis-assembled tails whose abundance depends on the tool's
     error correction, not on the repertoire. The 2026-11-27 review found the
     top-100 Jaccard and the count correlation were including them.
     """
-    aa = (row.get("cdr3_aa") or "").strip()
-    nt = (row.get("cdr3_nt") or "").strip()
-    if not aa or "*" in aa or "_" in aa:
-        return False
-    if not aa.startswith("C") or aa[-1:] not in ("F", "W"):
-        return False
-    return not nt or len(nt) % 3 == 0
+    return rs.is_productive_cdr3(row)
 
 
 def cross_tool(actual):
@@ -287,7 +293,8 @@ def cross_tool(actual):
     Jaccard is inherently depth-sensitive (VDJtools), so treat it as
     descriptive, not a pass/fail gate.
 
-    Agreement is measured on productive clones: Jaccard of the top-100 CDR3aa
+    Agreement is measured on productive clones: Jaccard of the top-100 UNIQUE
+    CDR3aa (dedupe-first by best read count),
     and Pearson of log clone_fraction (a dimensionless, per-chain-normalized
     quantity). Read counts are NOT compared across tools — MiXCR counts pairs
     and TRUST4 counts reads, and the ratio is locus-dependent.
@@ -334,10 +341,12 @@ def cross_tool(actual):
                   if r["chain"] == chain and is_productive_cdr3(r)]
         if not rows_m or not rows_t:
             continue
-        rows_m.sort(key=lambda r: -float(r["read_count"] or 0))
-        rows_t.sort(key=lambda r: -float(r["read_count"] or 0))
-        a = {r["cdr3_aa"] for r in rows_m[:100]}
-        b = {r["cdr3_aa"] for r in rows_t[:100]}
+        # Dedupe-first top-100 UNIQUE CDR3aa (shared with compare_tools):
+        # taking the first 100 rows then a set yields <100 uniques when the
+        # same junction appears on multiple contigs (OV: 8,957 duplicate-aa
+        # rows), biasing Jaccard and its chance baseline.
+        a = rs.top_cdr3aa(rows_m, 100)
+        b = rs.top_cdr3aa(rows_t, 100)
         j = len(a & b) / len(a | b)
         out[f"jaccard_{chain}"] = j
         # A Jaccard value is only interpretable relative to the size of the CDR3

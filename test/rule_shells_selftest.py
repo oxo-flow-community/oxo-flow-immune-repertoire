@@ -516,32 +516,34 @@ def check_cleanup(workflow):
 
 def check_qc_metrics_shell():
     wf = H.load_workflow("qc_metrics.oxoflow")
-    shell = wf["rules"][0]["shell"]
+    shell = H.subst(wf["rules"][0]["shell"], H.config_mapping(wf))
     barcode = "TCGA-AA-0001-01A-01R-1022-07"
     uuid = "11111111-2222-3333-4444-555555555555"
+    header = ("barcode_28\tbarcode_15\tbarcode_12\tcancer_type\ttool\tchain\t"
+              "cdr3_nt\tcdr3_aa\tv_gene\tj_gene\tc_gene\tread_count\t"
+              "clone_fraction\tclone_count\tcount_unit\n")
 
     def fixture(wd, with_sample):
         for n in range(1, 5):
             mdir = pathlib.Path(wd) / f"shards/shard{n}/manifests"
             mdir.mkdir(parents=True, exist_ok=True)
-            header = "sample\tbarcode_28\tcancer_type\thas_chimeric\n"
             body = f"{uuid}\t{barcode}\tCOAD\t0\n" if (with_sample and n == 1) else ""
-            (mdir / "metadata.tsv").write_text(header + body)
+            (mdir / "metadata.tsv").write_text(
+                "sample\tbarcode_28\tcancer_type\thas_chimeric\n" + body)
         if with_sample:
             d = pathlib.Path(wd) / f"shards/shard1/results/COAD/TCGA-AA-0001/{uuid}"
             d.mkdir(parents=True, exist_ok=True)
-            (d / f"{barcode}.unified.tsv").write_text(
-                "barcode_28\tbarcode_15\tbarcode_12\tcancer_type\ttool\tchain\t"
-                "cdr3_nt\tcdr3_aa\tv_gene\tj_gene\tc_gene\tread_count\t"
-                "clone_fraction\tclone_count\tcount_unit\n")
+            (d / f"{barcode}.unified.tsv").write_text(header)
 
+    check("qc_metrics shell_prelude is strict",
+          "set -euo pipefail" in wf["defaults"].get("shell_prelude", ""), True)
     with tempfile.TemporaryDirectory() as td:
         wd, _ = H.make_case(td)
         fixture(wd, True)
         write(wd, "qc/sample_metrics.tsv", "STALE TABLE\n")
         write(wd, "qc/sample_metrics.tsv.tmp", "STALE TMP\n")
         r = H.run_shell(wd, shell, {})
-        check("qc_metrics success exit", r.returncode, 0)
+        check("qc_metrics shard-layout success exit", r.returncode, 0)
         out = pathlib.Path(wd) / "qc/sample_metrics.tsv"
         check("qc_metrics replaces stale table",
               out.exists() and "STALE TABLE" not in out.read_text(), True)
@@ -560,7 +562,60 @@ def check_qc_metrics_shell():
               (pathlib.Path(wd) / "qc/sample_metrics.tsv").exists(), False)
         check("qc_metrics failure clears stale temp",
               (pathlib.Path(wd) / "qc/sample_metrics.tsv.tmp").exists(), False)
-
+    with tempfile.TemporaryDirectory() as td:
+        wd, _ = H.make_case(td)
+        fixture(wd, True)
+        write(wd, "qc/sample_metrics.tsv", "STALE TABLE\n")
+        fake = pathlib.Path(wd) / "bin/python"
+        fake.write_text(
+            "#!/bin/sh\n"
+            "out=\"\"\n"
+            "while [ $# -gt 0 ]; do\n"
+            "  case \"$1\" in --output) out=\"$2\"; shift 2 ;; *) shift ;; esac\n"
+            "done\n"
+            "mkdir -p \"$(dirname \"$out\")\"\n"
+            "printf 'partial\\trow\\n' > \"$out\"\n"
+            "exit 1\n")
+        fake.chmod(0o755)
+        r = H.run_shell(wd, shell, {})
+        check("qc_metrics partial temp failure aborts", r.returncode != 0, True)
+        check("qc_metrics partial temp not published",
+              (pathlib.Path(wd) / "qc/sample_metrics.tsv").exists(), False)
+        check("qc_metrics partial temp cleaned",
+              (pathlib.Path(wd) / "qc/sample_metrics.tsv.tmp").exists(), False)
+    with tempfile.TemporaryDirectory() as td:
+        wd, _ = H.make_case(td)
+        d = pathlib.Path(wd) / f"results/COAD/TCGA-AA-0001/{uuid}"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{barcode}.unified.tsv").write_text(header)
+        mdir = pathlib.Path(wd) / "test/fixtures"
+        mdir.mkdir(parents=True, exist_ok=True)
+        (mdir / "metadata.tsv").write_text(
+            "sample\tbarcode_28\tcancer_type\thas_chimeric\n"
+            f"{uuid}\t{barcode}\tCOAD\t0\n")
+        r = H.run_shell(wd, shell, {})
+        check("qc_metrics main-layout auto-discovery exit", r.returncode, 0)
+        out = pathlib.Path(wd) / "qc/sample_metrics.tsv"
+        rows = list(csv.DictReader(open(out), delimiter="\t")) if out.exists() else []
+        check("qc_metrics main-layout sample row",
+              (len(rows), rows[0]["barcode_28"] if rows else None), (1, barcode))
+    with tempfile.TemporaryDirectory() as td:
+        wd, _ = H.make_case(td)
+        d = pathlib.Path(wd) / f"custom/results/COAD/TCGA-AA-0001/{uuid}"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{barcode}.unified.tsv").write_text(header)
+        pathlib.Path(wd, "custom").mkdir(exist_ok=True)
+        (pathlib.Path(wd) / "custom/meta.tsv").write_text(
+            "sample\tbarcode_28\tcancer_type\thas_chimeric\n"
+            f"{uuid}\t{barcode}\tCOAD\t0\n")
+        custom = H.subst(wf["rules"][0]["shell"], H.config_mapping(
+            wf, {"results_roots": "custom/results", "manifests": "custom/meta.tsv"}))
+        r = H.run_shell(wd, custom, {})
+        check("qc_metrics config override exit", r.returncode, 0)
+        out = pathlib.Path(wd) / "qc/sample_metrics.tsv"
+        rows = list(csv.DictReader(open(out), delimiter="\t")) if out.exists() else []
+        check("qc_metrics config override sample row",
+              (len(rows), rows[0]["barcode_28"] if rows else None), (1, barcode))
 
 def check_workflow_parity():
     docs = {w: H.load_workflow(w) for w in WORKFLOWS}

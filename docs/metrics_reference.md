@@ -208,3 +208,23 @@ cd path/to/repo
 oxo-flow run qc_metrics.oxoflow -j 1 --rerun
 # → qc/sample_metrics.tsv (one row per completed sample)
 ```
+
+**Layout selection.** With the default empty `results_roots` / `manifests`
+config keys, `qc_metrics.oxoflow` auto-discovers the production four-shard
+layout (`shards/shard*/results` + matching
+`shards/shard*/manifests/metadata.tsv`) first, and otherwise the
+main-workflow layout (`results/` plus the fixture/manifests metadata tables
+present in the checkout). For a custom tree, set both keys to space- or
+comma-separated paths:
+
+```bash
+oxo-flow run qc_metrics.oxoflow --rerun \
+  results_roots=/data/shardA/results,/data/shardB/results \
+  manifests=/data/shardA/metadata.tsv,/data/shardB/metadata.tsv
+```
+
+**Atomic/fail-closed publication.** The rule removes stale
+`qc/sample_metrics.tsv`/`.tmp` first and runs under `set -euo pipefail`;
+`scripts/sample_metrics.py` writes through a same-directory temp file and
+`os.replace` (cleaning the temp on failure), so a partial write can never be
+published or left behind as a plausible completed table.

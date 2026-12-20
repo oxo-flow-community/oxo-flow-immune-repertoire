@@ -117,6 +117,27 @@ def workflow_row(workflow_doc):
         return next(csv.DictReader(f, delimiter="\t"))
 
 
+def config_mapping(workflow_doc, overrides=None):
+    """Render [config] defaults the way the engine substitutes {config.x}.
+
+    TOML arrays are space-joined (engine behaviour); booleans are lowercase;
+    ``overrides`` replaces/adds values (used to test CLI-style overrides).
+    """
+    mapping = {}
+    values = dict(workflow_doc.get("config", {}))
+    if overrides:
+        values.update(overrides)
+    for key, value in values.items():
+        if isinstance(value, bool):
+            text = "true" if value else "false"
+        elif isinstance(value, list):
+            text = " ".join(str(v) for v in value)
+        else:
+            text = str(value)
+        mapping[f"config.{key}"] = text
+    return mapping
+
+
 def subst(text, mapping):
     # Longest keys first so {meta.barcode_28} is not touched by a shorter key.
     for key in sorted(mapping, key=len, reverse=True):
@@ -142,6 +163,7 @@ def render_rule(workflow_name, rule_name, row=None, sample_override=None,
     }
     for key, value in row.items():
         base[f"meta.{key}"] = value
+    base.update(config_mapping(wf))
     outputs = [subst(p, base) for p in rule.get("output", [])]
     inputs = [subst(p, base) for p in rule.get("input", [])]
     for i, path in enumerate(outputs):

@@ -45,7 +45,7 @@ def build(td, airr_rows=0, cdr3=b"", report=b""):
     shutil.copy(SCRIPTS / "templates/mixcr_clones_header.tsv",
                 d / f"{BARCODE}.mixcr.clones.tsv")
     (d / f"{BARCODE}.mixcr.qc.json").write_text("[]\n")
-    (d / f"{BARCODE}.mixcr.done").write_text("current 2026-12-08\n")
+    (d / f"{BARCODE}.mixcr.done").write_text("mixcr-v2 genomic-only threads=4 xmx=40g 2026-12-08\n")
     (d / f"{BARCODE}.mixcr.readinfo.tsv").write_text("u\t75\tpaired-end\t163\n")
     (d / f"{BARCODE}.trust4_cdr3.out").write_bytes(cdr3)
     (d / f"{BARCODE}.trust4_report.tsv").write_bytes(report)
