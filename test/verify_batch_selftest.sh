@@ -27,7 +27,7 @@ printf '{"inputFiles":{"x":1}}\n' > "$D/$B.mixcr.qc.json"
 # (an *empty* file is now a completeness failure — review H8)
 printf '#count\tfrequency\tCDR3nt\tCDR3aa\tV\tD\tJ\tC\n' > "$D/$B.trust4_cdr3.out"
 printf 'count\tfrequency\tCDR3nt\tCDR3aa\tV\tD\tJ\tC\n' > "$D/$B.trust4_report.tsv"
-echo "current $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$D/$B.mixcr.done"
+echo "mixcr-v2 genomic-only threads=4 xmx=40g $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$D/$B.mixcr.done"
 echo ok > "$D/$B.trust4.done"
 : > "$D/$B.tmp_cleaned"
 

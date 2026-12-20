@@ -103,7 +103,8 @@ def main():
     check("CI does not use mutable latest asset",
           ("releases/latest/download" in ci) or ("oxo-flow-latest-" in ci), False)
     for test_file in ("rule_shells_selftest.py", "pins_metadata_selftest.py",
-                      "python_mutations_selftest.py"):
+                      "python_mutations_selftest.py",
+                      "verify_batch_audit_selftest.py"):
         check(f"CI runs {test_file}", test_file in ci, True)
 
     total = PASSES + FAILURES

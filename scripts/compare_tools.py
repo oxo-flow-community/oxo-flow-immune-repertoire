@@ -17,30 +17,21 @@ Stdlib only (no numpy/scipy): ranks and Pearson implemented directly.
 import argparse
 import csv
 import math
-import re
+import os
 import statistics
 import sys
 from collections import Counter
 
-# Comparable subset: complete, in-frame CDR3 amino-acid sequences
-# (IMGT-anchored: leading C, trailing F/W, no stop/gap). Both tools emit
-# partial or out-of-frame junctions for some contigs; comparing only the
-# complete subset is the standard practice for cross-method agreement.
-COMPLETE_CDR3 = re.compile(r"^C[A-Z]*[FW]$")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from repertoire_sets import COMPLETE_CDR3, is_productive_cdr3, top_cdr3aa  # noqa: E402
+
+# Comparable subset and dedupe-first top-N live in repertoire_sets.py so
+# compare_tools and verify_batch cannot drift (2026-12-20 audit).
 
 
 def is_productive_row(row) -> bool:
-    """Same rule as sample_metrics.is_productive and verify_batch.
-
-    The AA regex alone accepts frameshift (`_`) rows and ignores a
-    non-codon-complete cdr3_nt; all three consumers must agree (2026-11-28
-    audit M3).
-    """
-    aa = (row.get("cdr3_aa") or "").strip()
-    nt = (row.get("cdr3_nt") or "").strip()
-    if not aa or "*" in aa or "_" in aa or not COMPLETE_CDR3.match(aa):
-        return False
-    return not nt or len(nt) % 3 == 0
+    """Backward-compatible alias for the shared productive-CDR3 predicate."""
+    return is_productive_cdr3(row)
 
 
 def read_unified(path):
@@ -49,26 +40,6 @@ def read_unified(path):
         for r in csv.DictReader(f, delimiter="\t"):
             by_tool.setdefault(r["tool"], []).append(r)
     return by_tool
-
-
-def top_cdr3aa(rows, n=100):
-    """Top-n UNIQUE complete CDR3aa by best read count.
-
-    Independent verification (2026-11-15) showed first-100-rows-then-set can
-    yield <100 uniques when the same junction appears on multiple contigs
-    (OV trust4: 8,957 duplicate-aa rows). Dedupe-first is the standard
-    clonotype-set definition.
-    """
-    best = {}
-    for r in rows:
-        if not is_productive_row(r):
-            continue
-        aa = r["cdr3_aa"]
-        c = float(r.get("read_count") or 0)
-        if aa not in best or c > best[aa]:
-            best[aa] = c
-    ranked = sorted(best.items(), key=lambda kv: kv[1], reverse=True)
-    return {aa for aa, _ in ranked[:n]}
 
 
 def jaccard(a, b):

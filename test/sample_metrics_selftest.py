@@ -215,6 +215,38 @@ def helper_cases():
                          sm.mixcr_total_reads(report), 7)
         failures = check(failures, "mixcr_total_reads missing report",
                          sm.mixcr_total_reads(os.path.join(td, "missing.json")), "")
+
+        # Atomic table publication: a partial writer failure must not replace
+        # the previous table and must leave no temp file behind.
+        out = os.path.join(td, "metrics.tsv")
+        with open(out, "w") as f:
+            f.write("OLD\n")
+        orig_writer = sm.csv.DictWriter
+
+        class PartialWriter(orig_writer):
+            def writerows(self, rows):
+                self.writerow(rows[0])
+                raise OSError("simulated partial write")
+
+        sm.csv.DictWriter = PartialWriter
+        try:
+            try:
+                sm.write_table_atomic(out, [{"a": "1", "b": "2"}])
+                raised = False
+            except OSError:
+                raised = True
+        finally:
+            sm.csv.DictWriter = orig_writer
+        failures = check(failures, "atomic write partial failure raises", raised, True)
+        failures = check(failures, "atomic write preserves old target on failure",
+                         pathlib.Path(out).read_text(), "OLD\n")
+        failures = check(failures, "atomic write removes temp on failure",
+                         [x for x in os.listdir(td) if x.endswith(".tmp")], [])
+        sm.write_table_atomic(out, [{"a": "1", "b": "2"}])
+        failures = check(failures, "atomic write publishes complete table",
+                         pathlib.Path(out).read_text(), "a\tb\n1\t2\n")
+        failures = check(failures, "atomic write leaves no temp on success",
+                         [x for x in os.listdir(td) if x.endswith(".tmp")], [])
     return failures
 
 

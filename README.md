@@ -39,7 +39,10 @@ Per-sample outputs (`results/{cancer}/{barcode_12}/{sample_uuid}/`):
 Aggregate metrics: `oxo-flow run qc_metrics.oxoflow --rerun` →
 `qc/sample_metrics.tsv` (~70+ columns per sample; column dictionary in
 `docs/metrics_reference.md`). `--rerun` is required after new samples complete
-or after changing `scripts/sample_metrics.py`.
+or after changing `scripts/sample_metrics.py`. The QC workflow auto-discovers
+the production shard layout or a main-workflow `results/` tree; custom roots
+and manifests can be passed via `results_roots=` / `manifests=` config
+overrides.
 
 ## Requirements
 
@@ -66,14 +69,14 @@ scripts/              standardizer, comparators, metrics, Slurm driver,
 docs/                 methods, metrics reference, validation records, runbooks
 manifests/            production example manifests (8-sample test set + 2-sample shard example)
 test/fixtures/        tiny fixture BAM + metadata for main.oxoflow (provenance in test/fixtures/README.md)
-test/run.sh           acceptance gate: validate + lint + dry-run every workflow
+test/run.sh           acceptance gate: validate + lint + dry-run every workflow + qc_metrics main-layout run
 metadata.json         catalogue entry (oxo-flow-community registry)
 ```
 
 ## Quick start
 
 ```bash
-./test/run.sh                                  # validate + lint + dry-run
+./test/run.sh                                  # validate + lint + dry-run + qc_metrics main-layout run
 oxo-flow dry-run main.oxoflow                  # catalogue quickstart
 oxo-flow run main.oxoflow -j 2                 # local mode on the bundled fixture BAM
 oxo-flow run shard.oxoflow --profile slurm     # needs profiles/slurm.toml (see Production)

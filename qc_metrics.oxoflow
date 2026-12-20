@@ -23,6 +23,17 @@ version = "0.2.0"
 description = "Cohort repertoire QC metrics (library size, immune content, diversity, chain composition)"
 author = "Shixiang Wang (wangshx@csu.edu.cn)"
 
+[config]
+# Space/comma-separated list of results roots and metadata manifests.
+# Empty = auto-discover: production shard layout first (shards/shard*/results
+# with shards/shard*/manifests/metadata.tsv), else the main-workflow layout
+# (results/ with the available fixture/manifests metadata tables). Override
+# both keys for a custom layout, e.g.:
+#   oxo-flow run qc_metrics.oxoflow --rerun \
+#     results_roots=/data/shardA/results manifests=/data/shardA/metadata.tsv
+results_roots = []
+manifests = []
+
 [defaults]
 environment = { pixi = "pixi.toml" }
 shell_prelude = "set -euo pipefail"
@@ -38,17 +49,58 @@ shell = """
 # Remove the previous table/temp before recomputing so a failed rerun cannot
 # leave an old qc/sample_metrics.tsv that looks complete.
 rm -f qc/sample_metrics.tsv qc/sample_metrics.tsv.tmp
+trap 'rm -f qc/sample_metrics.tsv.tmp' EXIT
 mkdir -p qc
-python scripts/sample_metrics.py \
-  --results-root shards/shard1/results \
-  --results-root shards/shard2/results \
-  --results-root shards/shard3/results \
-  --results-root shards/shard4/results \
-  --manifest shards/shard1/manifests/metadata.tsv \
-  --manifest shards/shard2/manifests/metadata.tsv \
-  --manifest shards/shard3/manifests/metadata.tsv \
-  --manifest shards/shard4/manifests/metadata.tsv \
-  --output qc/sample_metrics.tsv.tmp --force
+ROOTS=()
+MANIFESTS=()
+if [ -n "{config.results_roots}" ] || [ -n "{config.manifests}" ]; then
+  if [ -z "{config.results_roots}" ] || [ -z "{config.manifests}" ]; then
+    echo "qc_metrics: set both results_roots and manifests, or leave both empty for auto-discovery" >&2
+    exit 1
+  fi
+  for r in $(printf '%s' "{config.results_roots}" | tr ',' ' '); do
+    if [ ! -d "$r" ]; then
+      echo "qc_metrics: results root does not exist: $r" >&2
+      exit 1
+    fi
+    ROOTS+=("$r")
+  done
+  for m in $(printf '%s' "{config.manifests}" | tr ',' ' '); do
+    if [ ! -f "$m" ]; then
+      echo "qc_metrics: manifest does not exist: $m" >&2
+      exit 1
+    fi
+    MANIFESTS+=("$m")
+  done
+else
+  shopt -s nullglob
+  SHARD_ROOTS=(shards/shard*/results)
+  if [ "${#SHARD_ROOTS[@]}" -gt 0 ]; then
+    for r in "${SHARD_ROOTS[@]}"; do
+      ROOTS+=("$r")
+      m="$(dirname "$r")/manifests/metadata.tsv"
+      if [ -f "$m" ]; then
+        MANIFESTS+=("$m")
+      fi
+    done
+  elif [ -d results ]; then
+    ROOTS=(results)
+    for m in test/fixtures/metadata.tsv manifests/metadata.tsv \
+             manifests/test_samples_metadata.tsv test/fixtures/test_samples_metadata.tsv; do
+      if [ -f "$m" ]; then
+        MANIFESTS+=("$m")
+      fi
+    done
+  fi
+fi
+if [ "${#ROOTS[@]}" -eq 0 ] || [ "${#MANIFESTS[@]}" -eq 0 ]; then
+  echo "qc_metrics: no results roots/manifests found (looked for shards/shard*/results then results/)" >&2
+  exit 1
+fi
+ARGS=()
+for r in "${ROOTS[@]}"; do ARGS+=(--results-root "$r"); done
+for m in "${MANIFESTS[@]}"; do ARGS+=(--manifest "$m"); done
+python scripts/sample_metrics.py "${ARGS[@]}" --output qc/sample_metrics.tsv.tmp --force
 mv qc/sample_metrics.tsv.tmp qc/sample_metrics.tsv
 test -s qc/sample_metrics.tsv
 """
