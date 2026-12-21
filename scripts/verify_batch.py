@@ -60,6 +60,10 @@ RULES = {
 }
 
 
+class UnifiedTableError(ValueError):
+    """Structured failure loading unified.tsv (UTF-8, CSV or OS error)."""
+
+
 def read_unified(path):
     """Read a unified table, normalising the post-2026-11-18 `count_unit` column.
 
@@ -67,9 +71,19 @@ def read_unified(path):
     unit is a property of the tool, not of the row — so infer it rather than
     reporting 8,000 "missing" rows for a sample that is simply older. This keeps
     old and new output comparable during the schema transition.
+
+    Decode/CSV/OS failures are wrapped in UnifiedTableError so verify_sample()
+    can emit a structured failing report instead of an uncaught traceback.
     """
-    with open(path, newline="") as f:
-        rows = list(csv.DictReader(f, delimiter="\t"))
+    try:
+        with open(path, newline="") as f:
+            rows = list(csv.DictReader(f, delimiter="\t"))
+    except UnicodeDecodeError as exc:
+        raise UnifiedTableError(f"invalid utf-8: {exc}") from exc
+    except csv.Error as exc:
+        raise UnifiedTableError(f"malformed TSV: {exc}") from exc
+    except OSError as exc:
+        raise UnifiedTableError(f"unreadable: {exc}") from exc
     for r in rows:
         if not r.get("count_unit"):
             r["count_unit"] = {"mixcr": "read_pair", "trust4": "read"}.get(r.get("tool", ""), "")
@@ -676,7 +690,21 @@ def verify_sample(sample_dir):
     row["missing"] = missing
     prov_kind, prov_text = provenance(sample_dir, barcode)
     row["provenance"] = prov_kind
-    actual = read_unified(os.path.join(sample_dir, f"{barcode}.unified.tsv"))
+    unified_path = os.path.join(sample_dir, f"{barcode}.unified.tsv")
+    try:
+        actual = read_unified(unified_path)
+    except UnifiedTableError as exc:
+        detail = f"unreadable unified.tsv: {exc}"
+        row["error"] = detail
+        row["rows"] = 0
+        row["rows_mixcr"] = 0
+        row["rows_trust4"] = 0
+        row["conservation_ok"] = False
+        row["conservation_detail"] = detail
+        row["consistency_problems"] = [detail]
+        row["ambiguous_chain_rows"] = 0
+        row["pass"] = False
+        return row
     row["rows"] = len(actual)
     row["rows_mixcr"] = sum(1 for r in actual if r.get("tool") == "mixcr")
     row["rows_trust4"] = sum(1 for r in actual if r.get("tool") == "trust4")

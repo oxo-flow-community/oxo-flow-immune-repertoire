@@ -30,10 +30,13 @@ Cases:
      negative (single/compensating/both-tool) clone_fraction values are
      structured consistency problems, never math.log10 crashes; CLI --json and
      --print-ok-count exit cleanly without traceback
- 11. missing trust4.done -> reported
- 12. source mutations restoring the old line-count-only helper, the old
+ 11. invalid-UTF-8 / truncated / unreadable unified.tsv yields a structured
+     failing report across verify_sample, normal CLI, --json and
+     --print-ok-count without UnicodeDecodeError tracebacks
+ 12. missing trust4.done -> reported
+ 13. source mutations restoring the old line-count-only helper, the old
      header-only NUL scan, the unguarded float() usage crash, the negative-blind
-     fraction sum check and unguarded math.log10 fail
+     fraction sum check, unguarded math.log10 and raw read_unified decode fail
 
 Run: python3 -I test/verify_batch_zero_clone_selftest.py
 """
@@ -699,6 +702,139 @@ def main():
                           for p in data[0].get("consistency_problems", [])), True)
                 check(f"malformed unified ({label}): JSON conservation failed",
                       data[0].get("conservation_ok") is False, True)
+
+    # Round-5: unreadable unified tables (invalid UTF-8, truncated rows, OS
+    # errors) must yield structured failing reports, not UnicodeDecodeError
+    # tracebacks, across direct verify, normal CLI, --json and --print-ok-count.
+    def build_valid_unified(td):
+        d = build(td, airr=TRUST4_TEMPLATE + airr_row(consensus_count="5"),
+                  cdr3=CDR3_HEADER, report=REPORT_HEADER)
+        return d, run_standardize(d)
+
+    def corrupt_invalid_utf8(unified):
+        data = unified.read_bytes()
+        nl = data.index(b"\n")
+        unified.write_bytes(data[:nl + 5] + b"\xff" + data[nl + 5:])
+
+    def corrupt_truncated_utf8(unified):
+        unified.write_bytes(unified.read_bytes() + b"\xe2\x82")
+
+    def corrupt_truncated_row(unified):
+        data = unified.read_bytes()
+        unified.write_bytes(data[:-8])
+
+    def corrupt_directory(unified):
+        unified.unlink()
+        unified.mkdir()
+
+    unreadable_unified_cases = (
+        ("invalid utf-8 unified", corrupt_invalid_utf8, "invalid utf-8"),
+        ("truncated invalid utf-8 unified", corrupt_truncated_utf8, "invalid utf-8"),
+        ("truncated unified row", corrupt_truncated_row, "truncated"),
+        ("unified path is directory", corrupt_directory, "unreadable unified.tsv"),
+    )
+    for label, corrupt, expected_issue in unreadable_unified_cases:
+        with tempfile.TemporaryDirectory() as td:
+            d, proc_std = build_valid_unified(td)
+            check(f"unreadable unified ({label}): setup standardizes ok",
+                  proc_std.returncode, 0)
+            corrupt(d / f"{BARCODE}.unified.tsv")
+            try:
+                report_row = vb.verify_sample(str(d))
+                vs_exc = None
+            except Exception as exc:
+                report_row = {}
+                vs_exc = f"{type(exc).__name__}: {exc}"
+            check(f"unreadable unified ({label}): verify_sample no exception",
+                  vs_exc, None)
+            check(f"unreadable unified ({label}): verify_sample fails",
+                  report_row.get("pass"), False)
+            combined = " ".join(
+                [report_row.get("error", "")]
+                + report_row.get("missing", [])
+                + report_row.get("consistency_problems", [])
+                + [report_row.get("conservation_detail", "")])
+            check(f"unreadable unified ({label}): structured failure reason",
+                  expected_issue in combined, True)
+            results = str(pathlib.Path(td) / "results")
+            out_json = pathlib.Path(td) / "report.json"
+            proc = subprocess.run(
+                [sys.executable, "-I", str(SCRIPTS / "verify_batch.py"),
+                 "--results", results, "--json", str(out_json)],
+                capture_output=True, text=True)
+            check(f"unreadable unified ({label}): CLI --json exit 1",
+                  proc.returncode, 1)
+            check(f"unreadable unified ({label}): CLI --json no traceback",
+                  "Traceback" not in proc.stderr and "Traceback" not in proc.stdout,
+                  True)
+            data = json.loads(out_json.read_text()) if out_json.exists() else []
+            check(f"unreadable unified ({label}): JSON emitted", len(data), 1)
+            if data:
+                check(f"unreadable unified ({label}): JSON pass false",
+                      data[0].get("pass"), False)
+                combined_json = " ".join(
+                    [data[0].get("error", "")]
+                    + data[0].get("missing", [])
+                    + data[0].get("consistency_problems", [])
+                    + [data[0].get("conservation_detail", "")])
+                check(f"unreadable unified ({label}): JSON structured reason",
+                      expected_issue in combined_json, True)
+            proc_ok = subprocess.run(
+                [sys.executable, "-I", str(SCRIPTS / "verify_batch.py"),
+                 "--results", results, "--print-ok-count"],
+                capture_output=True, text=True)
+            check(f"unreadable unified ({label}): print-ok-count exit 0",
+                  proc_ok.returncode, 0)
+            check(f"unreadable unified ({label}): print-ok-count no traceback",
+                  "Traceback" not in proc_ok.stderr and "Traceback" not in proc_ok.stdout,
+                  True)
+            check(f"unreadable unified ({label}): print-ok-count outputs 0",
+                  proc_ok.stdout.strip(), "0")
+            proc_norm = subprocess.run(
+                [sys.executable, "-I", str(SCRIPTS / "verify_batch.py"),
+                 "--results", results],
+                capture_output=True, text=True)
+            check(f"unreadable unified ({label}): normal CLI exit 1",
+                  proc_norm.returncode, 1)
+            check(f"unreadable unified ({label}): normal CLI no traceback",
+                  "Traceback" not in proc_norm.stderr and "Traceback" not in proc_norm.stdout,
+                  True)
+            check(f"unreadable unified ({label}): normal CLI structured output",
+                  expected_issue in proc_norm.stdout, True)
+
+    # Round-5 mutation: restoring the unwrapped read_unified lets raw
+    # UnicodeDecodeError escape verify_sample; fixed path returns structured.
+    with tempfile.TemporaryDirectory() as td:
+        src = (SCRIPTS / "verify_batch.py").read_text()
+        start = src.index("def read_unified(path):")
+        end = src.index("\n\ndef as_tuple(", start)
+        old_read = r'''def read_unified(path):
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(f, delimiter="\t"))
+    for r in rows:
+        if not r.get("count_unit"):
+            r["count_unit"] = {"mixcr": "read_pair", "trust4": "read"}.get(r.get("tool", ""), "")
+    return rows'''
+        mut = load_verify_source(td, src[:start] + old_read + src[end:], "raw_decode")
+        with tempfile.TemporaryDirectory() as sd:
+            d, proc_std = build_valid_unified(sd)
+            check("mutation raw-decode setup standardizes ok", proc_std.returncode, 0)
+            corrupt_invalid_utf8(d / f"{BARCODE}.unified.tsv")
+            try:
+                mut.verify_sample(str(d))
+                raised = None
+            except UnicodeDecodeError as exc:
+                raised = type(exc).__name__
+            check("mutation caught: restored raw read_unified raises UnicodeDecodeError",
+                  raised, "UnicodeDecodeError")
+            fixed_row = vb.verify_sample(str(d))
+            check("mutation: fixed verify_sample returns structured failing report",
+                  fixed_row.get("pass"), False)
+            check("mutation: fixed verify_sample reports invalid utf-8",
+                  "invalid utf-8" in " ".join(
+                      [fixed_row.get("error", "")]
+                      + fixed_row.get("consistency_problems", [])
+                      + fixed_row.get("missing", [])), True)
 
     # Multi-row fixture with >=5 shared productive TRB CDR3aa per tool reaches
     # cross_tool's per-chain pearson_logfraction path (math.log10). Negative or
