@@ -91,13 +91,54 @@ def main():
         missing = vb.check_completeness(str(d), BARCODE)
         check("truncated native", any("no trailing newline" in m for m in missing), True)
 
+    # Header-only AIRR beside a populated (structurally valid) native file is
+    # the zero-clone contract violation the old AIRR-line-only check missed.
+    cdr3_header = b"#count\tfrequency\tCDR3nt\tCDR3aa\tV\tD\tJ\tC\n"
+    report_header = b"count\tfrequency\tCDR3nt\tCDR3aa\tV\tD\tJ\tC\n"
+    for label, kwargs, bad_native in (
+        ("populated cdr3.out + empty report", {"cdr3": cdr3_header, "report": b""}, "trust4_cdr3.out"),
+        ("empty cdr3.out + populated report", {"cdr3": b"", "report": report_header}, "trust4_report.tsv"),
+        ("populated cdr3.out + populated report",
+         {"cdr3": cdr3_header, "report": report_header}, "trust4_cdr3.out"),
+    ):
+        with tempfile.TemporaryDirectory() as td:
+            d = build(td, **kwargs)
+            missing = vb.check_completeness(str(d), BARCODE)
+            check(f"{label}: contract violation reported",
+                  any(bad_native in m and "non-empty native file with header-only AIRR table" in m
+                      for m in missing), True)
+            ok, detail = vb.check_conservation(str(d), BARCODE, CANCER, [])
+            check(f"{label}: conservation fails closed", ok, False)
+            check(f"{label}: conservation detail",
+                  "zero-clone contract violation" in detail and bad_native in detail, True)
+            report = vb.verify_sample(str(d))
+            check(f"{label}: verify_sample fails", report.get("pass"), False)
+
+    # Mutation self-test: restoring the old AIRR-line-only loophole would let
+    # the populated-native sample pass completeness; the new checks catch it.
+    with tempfile.TemporaryDirectory() as td:
+        d = build(td, cdr3=cdr3_header, report=b"")
+        orig_problems = vb._trust4_zero_clone_native_problems
+        orig_zero = vb._trust4_zero_clone
+        try:
+            vb._trust4_zero_clone_native_problems = lambda sample_dir, barcode: {}
+            vb._trust4_zero_clone = vb._trust4_airr_header_only
+            old_missing = vb.check_completeness(str(d), BARCODE)
+        finally:
+            vb._trust4_zero_clone_native_problems = orig_problems
+            vb._trust4_zero_clone = orig_zero
+        check("mutation: old loophole accepts populated native", old_missing, [])
+        new_missing = vb.check_completeness(str(d), BARCODE)
+        check("mutation: fixed check rejects populated native",
+              any("non-empty native file" in m for m in new_missing), True)
+
     with tempfile.TemporaryDirectory() as td:
         d = build(td)
         (d / f"{BARCODE}.trust4.done").unlink()
         missing = vb.check_completeness(str(d), BARCODE)
         check("missing trust4.done", any("trust4.done" in m for m in missing), True)
 
-    total = 5
+    total = 19
     print(f"{total - failures}/{total} cases pass")
     return 1 if failures else 0
 

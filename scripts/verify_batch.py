@@ -80,23 +80,56 @@ def as_tuple(row):
     return tuple(str(row.get(c, "")) for c in COLUMNS)
 
 
-def _trust4_zero_clone(sample_dir, barcode):
-    """True when TRUST4 legitimately assembled zero clonotypes.
+TRUST4_NATIVE_FILES = ("trust4_cdr3.out", "trust4_report.tsv")
 
-    TRUST4 writes no native output in that case, so the trust4 rule records
-    the state as a truly EMPTY cdr3.out/report.tsv plus a header-only AIRR
-    table (shard.oxoflow). Empty is legitimate only in exactly
-    that combination: an empty native file beside a populated AIRR table is a
-    truncated write and must still fail. Without this, one zero-clone sample
-    would keep verify_batch below EXPECTED forever and the driver could never
-    finish cleanly.
-    """
+
+def _trust4_airr_header_only(sample_dir, barcode):
+    """True when the TRUST4 AIRR table has exactly one line (header only)."""
     airr = os.path.join(sample_dir, f"{barcode}.trust4_airr.tsv")
     try:
         with open(airr, newline="") as f:
             return sum(1 for _ in f) == 1
     except OSError:
         return False
+
+
+def _trust4_zero_clone_native_problems(sample_dir, barcode):
+    """Fail-closed native-file checks for a header-only AIRR table.
+
+    The zero-clone contract (shard.oxoflow) is a header-only AIRR table plus
+    BOTH native files truly empty. A header-only AIRR table with a populated
+    or missing native file is a truncated/inconsistent write, and checking
+    only the AIRR line count let it pass completeness and conservation (which
+    rebuild expected rows from AIRR alone). Returns {filename: message} for
+    every offending native file; empty dict when the AIRR table is not
+    header-only or the zero-clone contract holds.
+    """
+    if not _trust4_airr_header_only(sample_dir, barcode):
+        return {}
+    problems = {}
+    for filename in TRUST4_NATIVE_FILES:
+        path = os.path.join(sample_dir, f"{barcode}.{filename}")
+        if not os.path.isfile(path):
+            problems[filename] = "missing native file with header-only AIRR table"
+        elif os.path.getsize(path) != 0:
+            problems[filename] = "non-empty native file with header-only AIRR table"
+    return problems
+
+
+def _trust4_zero_clone(sample_dir, barcode):
+    """True when TRUST4 legitimately assembled zero clonotypes.
+
+    TRUST4 writes no native output in that case, so the trust4 rule records
+    the state as a truly EMPTY cdr3.out/report.tsv plus a header-only AIRR
+    table (shard.oxoflow). Empty is legitimate only in exactly that
+    combination: an empty native file beside a populated AIRR table is a
+    truncated write, and a populated native file beside a header-only AIRR
+    table is a zero-clone contract violation; both must fail. Without this,
+    one zero-clone sample would keep verify_batch below EXPECTED forever and
+    the driver could never finish cleanly.
+    """
+    return (_trust4_airr_header_only(sample_dir, barcode)
+            and not _trust4_zero_clone_native_problems(sample_dir, barcode))
 
 
 def check_completeness(sample_dir, barcode):
@@ -108,6 +141,7 @@ def check_completeness(sample_dir, barcode):
     """
     import check_tsv_integrity as cti
     missing = []
+    zero_native_problems = _trust4_zero_clone_native_problems(sample_dir, barcode)
     for rule, patterns in RULES.items():
         for p in patterns:
             path = os.path.join(sample_dir, p.format(b=barcode))
@@ -122,8 +156,26 @@ def check_completeness(sample_dir, barcode):
                     except (OSError, json.JSONDecodeError):
                         missing.append(f"{rule}:{p.format(b=barcode)} (invalid json)")
                     continue
+                base = os.path.basename(path)
+                if rule == "trust4" and base in {
+                        f"{barcode}.{name}" for name in TRUST4_NATIVE_FILES}:
+                    native = base[len(barcode) + 1:]
+                    if native in zero_native_problems:
+                        # Header-only AIRR + populated/missing native: report
+                        # the contract violation (and any structural detail
+                        # for a populated file) instead of accepting cti alone.
+                        missing.append(
+                            f"{rule}:{p.format(b=barcode)} "
+                            f"({zero_native_problems[native]})"
+                        )
+                        if os.path.getsize(path) > 0:
+                            ok, detail = cti.check(path)
+                            if not ok:
+                                missing.append(
+                                    f"{rule}:{p.format(b=barcode)} ({detail})")
+                        continue
                 if (os.path.getsize(path) == 0
-                        and os.path.basename(path).endswith(("_cdr3.out", "_report.tsv"))
+                        and base.endswith(("_cdr3.out", "_report.tsv"))
                         and _trust4_zero_clone(sample_dir, barcode)):
                     continue
                 ok, detail = cti.check(path)
@@ -154,6 +206,12 @@ def provenance(sample_dir, barcode):
 
 def check_conservation(sample_dir, barcode, cancer, actual):
     """Rebuild the expected rows from the sources with the production parser."""
+    zero_problems = _trust4_zero_clone_native_problems(sample_dir, barcode)
+    if zero_problems:
+        details = ", ".join(
+            f"{name}: {message}" for name, message in sorted(zero_problems.items())
+        )
+        return False, f"trust4 zero-clone contract violation ({details})"
     mixcr_path = os.path.join(sample_dir, f"{barcode}.mixcr.clones.tsv")
     airr_path = os.path.join(sample_dir, f"{barcode}.trust4_airr.tsv")
     # Use the SAME per-sample count_unit as standardize: MiXCR counts pairs on
