@@ -307,12 +307,12 @@ def safe_int(x, field="count", context=""):
         return int(x)
     if not isinstance(x, str):
         raise StandardizeInputError(f"invalid {field}{where}: {x!r}")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in x):
+        raise StandardizeInputError(
+            f"invalid {field}{where}: control byte in {x!r}")
     text = x.strip()
     if not text:
         raise StandardizeInputError(f"invalid {field}{where}: empty value")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
-        raise StandardizeInputError(
-            f"invalid {field}{where}: control byte in {x!r}")
     try:
         value = float(text)
     except (TypeError, ValueError, OverflowError) as exc:

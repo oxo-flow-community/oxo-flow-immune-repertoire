@@ -438,6 +438,12 @@ def check_self_consistency(actual, barcode, cancer, sample_dir):
         if not math.isfinite(frac_val):
             problems.append(f"non-finite clone_fraction {frac!r}")
             continue
+        if frac_val < 0:
+            problems.append(f"negative clone_fraction {frac!r}")
+            continue
+        if frac_val > 1:
+            problems.append(f"clone_fraction out of range [0, 1] {frac!r}")
+            continue
         key = (r.get("tool", ""), r.get("chain", ""))
         sums[key] = sums.get(key, 0.0) + frac_val
         if r.get("tool") == "mixcr" and str(rc) != str(r.get("clone_count", "")):
@@ -528,6 +534,21 @@ def is_productive_cdr3(row):
     return rs.is_productive_cdr3(row)
 
 
+def _safe_log_fraction(value):
+    """Return log10(value + 1e-12), or None for negative/non-finite values.
+
+    clone_fraction is a non-negative per-chain share; an invalid value must
+    never reach math.log10 (which raises ValueError and would abort
+    verify_batch before the JSON report is written).
+    """
+    if not math.isfinite(value) or value < 0:
+        return None
+    arg = value + 1e-12
+    if not math.isfinite(arg) or arg <= 0:
+        return None
+    return math.log10(arg)
+
+
 def cross_tool(actual):
     """Cross-tool agreement, computed PER CHAIN (review M4).
 
@@ -574,7 +595,7 @@ def cross_tool(actual):
                     frac = float(r.get("clone_fraction") or "")
                 except (TypeError, ValueError):
                     continue
-                if not math.isfinite(frac):
+                if not math.isfinite(frac) or frac < 0 or frac > 1:
                     continue
                 aa = r.get("cdr3_aa", "")
                 c[aa] = c.get(aa, 0.0) + frac
@@ -629,10 +650,16 @@ def cross_tool(actual):
         fm_c, ft_c = fractions_by_aa("mixcr", chain), fractions_by_aa("trust4", chain)
         sh = sorted(set(fm_c) & set(ft_c))
         if len(sh) >= 5:
-            out[f"pearson_logfraction_{chain}"] = pearson(
-                [math.log10(fm_c[x] + 1e-12) for x in sh],
-                [math.log10(ft_c[x] + 1e-12) for x in sh])
-            out[f"n_cdr3_shared_{chain}"] = len(sh)
+            xs, ys = [], []
+            for x in sh:
+                lx = _safe_log_fraction(fm_c[x])
+                ly = _safe_log_fraction(ft_c[x])
+                if lx is not None and ly is not None:
+                    xs.append(lx)
+                    ys.append(ly)
+            if len(xs) >= 5:
+                out[f"pearson_logfraction_{chain}"] = pearson(xs, ys)
+                out[f"n_cdr3_shared_{chain}"] = len(xs)
     return out
 
 

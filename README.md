@@ -132,15 +132,19 @@ populated, missing or one-missing natives beside a header-only AIRR table fail
 both completeness and conservation checks. `standardize_clonotypes.py` is also
 fail-closed (structured `ERROR:` on stderr, exit 2, previous unified table left
 untouched) on binary/NUL bytes anywhere in MiXCR/AIRR/readinfo inputs and on
-blank, non-numeric, non-finite, negative or fractional count fields, so control
-bytes can never enter `unified.tsv`; `verify_batch.py` never crashes on a
-legacy/malformed unified `read_count` or `clone_fraction` and still evaluates
-conservation and emits the CLI `--json` report
+blank, non-numeric, non-finite, negative, fractional or control-byte count
+fields, so control bytes can never enter `unified.tsv`; `verify_batch.py`
+validates every unified `read_count` and `clone_fraction` row as finite,
+non-negative and (for fractions) at most 1 before fraction-sum checks, skips
+invalid values in per-chain log-fraction comparisons, never crashes on a
+legacy/malformed unified table, and still evaluates conservation and emits the
+CLI `--json`/`--print-ok-count` outputs
 (`test/verify_batch_zero_clone_selftest.py` and
 `test/standardize_clonotypes_selftest.py` cover populated/missing/one-missing
 natives, malformed headers, whole-file NUL/binary body fields, invalid UTF-8,
-consensus_count NUL end-to-end, malformed unified numerics, CLI JSON, and
-source mutations reverting the old helpers).
+consensus_count NUL end-to-end, multi-row negative/compensating fractions,
+malformed unified numerics, CLI JSON, and source mutations reverting the old
+helpers).
 The driver additionally cancels leftover jobs from a previous generation and
 an output-count guard turns `rc=0` with missing samples into a retry. Details
 and the upstream analysis: `docs/oxoflow_issue_cluster_backend.md`,

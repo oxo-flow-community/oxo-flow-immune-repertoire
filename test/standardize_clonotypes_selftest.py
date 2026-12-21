@@ -6,13 +6,15 @@ Covers the 2026-11-27 review fixes and 2026-12-22 fail-closed input validation:
     single-end -> read) instead of a hardcoded read_pair;
   * atomic output write (no truncated table under an old sentinel);
   * safe_int strictly accepts finite non-negative integers and rejects
-    inf/NaN/blank/text/negative/fractional/control-byte counts;
+    inf/NaN/blank/text/negative/fractional counts and any raw control bytes
+    (including leading/trailing newline/tab/vertical-tab before stripping);
   * binary/NUL bytes anywhere in MiXCR/AIRR/readinfo inputs are rejected with
     structured stderr + exit 2 and leave the previous unified table untouched;
   * malformed count fields in either tool are rejected the same way;
   * TRUST4 clone_count is normalized like read_count;
   * a source mutation restoring the old safe_int passthrough and no-op binary
-    scan lets NUL/malformed counts reach unified.tsv, while fixed code rejects.
+    scan lets NUL/malformed counts reach unified.tsv, while fixed code rejects;
+    a strip-order mutation re-accepting vertical-tab counts is caught too.
 
 Run: python3 -I test/standardize_clonotypes_selftest.py
 """
@@ -114,7 +116,9 @@ def main():
 
     for label, raw in (("inf", "inf"), ("NaN", "nan"), ("text", "abc"),
                        ("empty", ""), ("negative", "-5"), ("fractional", "1.5"),
-                       ("NUL", "5\x00"), ("control", "5\x01")):
+                       ("NUL", "5\x00"), ("control", "5\x01"),
+                       ("trailing newline", "5\n"), ("trailing tab", "5\t"),
+                       ("vertical tabs", "\x0b5\x0b")):
         failures = check(failures, f"safe_int rejects {label}",
                          raises_input_error(lambda raw=raw: sc.safe_int(raw)), True)
     failures = check(failures, "PE -> read_pair",
@@ -370,6 +374,43 @@ def main():
                 failures = check(
                     failures, f"mutation caught: fixed CLI rejects {label}",
                     run_cli_raw(td)[0].returncode, 2)
+
+    def make_strip_order_mutant(td):
+        src = SCRIPT.read_text()
+        fixed_order = '''    if any(ord(ch) < 32 or ord(ch) == 127 for ch in x):
+        raise StandardizeInputError(
+            f"invalid {field}{where}: control byte in {x!r}")
+    text = x.strip()
+    if not text:
+        raise StandardizeInputError(f"invalid {field}{where}: empty value")'''
+        old_order = '''    text = x.strip()
+    if not text:
+        raise StandardizeInputError(f"invalid {field}{where}: empty value")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise StandardizeInputError(
+            f"invalid {field}{where}: control byte in {x!r}")'''
+        if src.count(fixed_order) != 1:
+            raise AssertionError("fixed control-check order block not found once")
+        path = pathlib.Path(td) / "standardize_clonotypes_strip_order.py"
+        path.write_text(src.replace(fixed_order, old_order))
+        return path
+
+    with tempfile.TemporaryDirectory() as mtd:
+        strip_mutant = make_strip_order_mutant(mtd)
+        with tempfile.TemporaryDirectory() as td:
+            write_valid_inputs(td, airr_row=base_airr[:3] + ["5\x0b"] + base_airr[4:])
+            out = os.path.join(td, "unified.tsv")
+            r_mut, _ = run_cli_raw(td, script=strip_mutant)
+            rows = read_rows(out) if os.path.exists(out) else []
+            failures = check(
+                failures, "mutation: strip-order safe_int accepts vertical-tab count",
+                (r_mut.returncode, [row["read_count"] for row in rows]),
+                (0, ["10", "5"]))
+        with tempfile.TemporaryDirectory() as td:
+            write_valid_inputs(td, airr_row=base_airr[:3] + ["5\x0b"] + base_airr[4:])
+            failures = check(
+                failures, "mutation caught: fixed CLI rejects vertical-tab count",
+                run_cli_raw(td)[0].returncode, 2)
 
     total = TOTAL
     print(f"{total - failures}/{total} cases pass")

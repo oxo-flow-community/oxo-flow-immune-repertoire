@@ -26,9 +26,14 @@ Cases:
      and populated natives); verify_batch emits a failing JSON report without
      traceback when given a legacy unified row with malformed/NUL read_count or
      clone_fraction, while preserving conservation checks
- 10. missing trust4.done -> reported
- 11. source mutations restoring the old line-count-only helper, the old
-     header-only NUL scan, and the unguarded float() usage crash fail
+ 10. multi-row fixture reaching cross_tool's per-chain log-fraction path:
+     negative (single/compensating/both-tool) clone_fraction values are
+     structured consistency problems, never math.log10 crashes; CLI --json and
+     --print-ok-count exit cleanly without traceback
+ 11. missing trust4.done -> reported
+ 12. source mutations restoring the old line-count-only helper, the old
+     header-only NUL scan, the unguarded float() usage crash, the negative-blind
+     fraction sum check and unguarded math.log10 fail
 
 Run: python3 -I test/verify_batch_zero_clone_selftest.py
 """
@@ -123,19 +128,70 @@ def run_standardize(sample_dir):
         capture_output=True, text=True)
 
 
-def rewrite_unified_fields(unified_path, **updates):
+def rewrite_unified_rows(unified_path, mutate):
     with open(unified_path, newline="") as f:
         reader = csv.DictReader(f, delimiter="\t")
         rows = list(reader)
         fieldnames = reader.fieldnames
-    for row in rows:
-        for key, value in updates.items():
-            row[key] = value
+    mutate(rows)
     with open(unified_path, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames, delimiter="\t",
                                 lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
+
+
+def rewrite_unified_fields(unified_path, **updates):
+    rewrite_unified_rows(
+        unified_path,
+        lambda rows: [row.update(updates) for row in rows])
+
+
+def build_multirow(td, cdr3=CDR3_HEADER, report=REPORT_HEADER):
+    """Build a passing sample with 6 shared productive TRB CDR3aa per tool,
+    exercising cross_tool's per-chain log-fraction path."""
+    d = build(td, cdr3=cdr3, report=report)
+    mixcr_header = (SCRIPTS / "templates/mixcr_clones_header.tsv").read_text().rstrip("\n").split("\t")
+    airr_header = TRUST4_TEMPLATE.decode().rstrip("\n").split("\t")
+    mixcr_lines = ["\t".join(mixcr_header)]
+    airr_lines = ["\t".join(airr_header)]
+    for i in range(6):
+        aa = "CASSL" + chr(65 + i) * 3 + "F"
+        nt = "TGT" + "GCC" * (8 + i)
+        vals = {c: "" for c in mixcr_header}
+        vals.update({
+            "cloneId": str(i + 1),
+            "readCount": str(10 + i),
+            "readFraction": "0",
+            "allVHitsWithScore": f"TRBV{20 + i}(100)",
+            "allJHitsWithScore": "TRBJ2-7(100)",
+            "allCHitsWithScore": "TRBC2(100)",
+            "nSeqCDR3": nt,
+            "aaSeqCDR3": aa,
+            "refPoints": "0",
+            "chain": "TRB",
+        })
+        mixcr_lines.append("\t".join(vals[c] for c in mixcr_header))
+        airr_vals = {c: "" for c in airr_header}
+        airr_vals.update({
+            "sequence_id": f"assemble{i}",
+            "sequence": "ACGT",
+            "rev_comp": "F",
+            "productive": "T",
+            "locus": "TRB",
+            "v_call": f"TRBV{20 + i}*01",
+            "j_call": "TRBJ2-7*01",
+            "c_call": "TRBC2*01",
+            "junction": nt,
+            "junction_aa": aa,
+            "complete_vdj": "T",
+            "consensus_count": str(5 + i),
+        })
+        airr_lines.append("\t".join(airr_vals[c] for c in airr_header))
+    (d / f"{BARCODE}.mixcr.clones.tsv").write_text("\n".join(mixcr_lines) + "\n")
+    (d / f"{BARCODE}.trust4_airr.tsv").write_text("\n".join(airr_lines) + "\n")
+    proc = run_standardize(d)
+    return d, proc
 
 
 OLD_LINE_COUNT_INFO = '''def _trust4_airr_info(sample_dir, barcode):
@@ -592,6 +648,10 @@ def main():
         ("negative read_count", "-5", "-5", "", "negative read_count"),
         ("malformed clone_fraction", "5", "5", "bad", "non-numeric clone_fraction"),
         ("non-finite clone_fraction", "5", "5", "nan", "non-finite clone_fraction"),
+        ("Inf clone_fraction", "5", "5", "inf", "non-finite clone_fraction"),
+        ("negative clone_fraction", "5", "5", "-0.5", "negative clone_fraction"),
+        ("out-of-range clone_fraction", "5", "5", "1.5",
+         "clone_fraction out of range [0, 1]"),
     )
     for label, rc_value, cc_value, frac_value, expected_problem in malformed_unified_cases:
         with tempfile.TemporaryDirectory() as td:
@@ -639,6 +699,176 @@ def main():
                           for p in data[0].get("consistency_problems", [])), True)
                 check(f"malformed unified ({label}): JSON conservation failed",
                       data[0].get("conservation_ok") is False, True)
+
+    # Multi-row fixture with >=5 shared productive TRB CDR3aa per tool reaches
+    # cross_tool's per-chain pearson_logfraction path (math.log10). Negative or
+    # compensating clone_fraction must be structured problems, never crashes.
+    def set_first_tool(tool, value):
+        def mutate(rows):
+            for r in rows:
+                if r.get("tool") == tool:
+                    r["clone_fraction"] = value
+                    return
+        return mutate
+
+    def set_both_first(value):
+        def mutate(rows):
+            seen = set()
+            for r in rows:
+                tool = r.get("tool")
+                if tool in ("mixcr", "trust4") and tool not in seen:
+                    r["clone_fraction"] = value
+                    seen.add(tool)
+        return mutate
+
+    def set_tool_fractions(tool, values):
+        def mutate(rows):
+            idx = 0
+            for r in rows:
+                if r.get("tool") == tool:
+                    if idx < len(values):
+                        r["clone_fraction"] = values[idx]
+                    idx += 1
+        return mutate
+
+    with tempfile.TemporaryDirectory() as td:
+        d, proc_std = build_multirow(td)
+        check("multirow baseline standardizes", proc_std.returncode, 0)
+        base_report = vb.verify_sample(str(d))
+        check("multirow baseline passes", base_report.get("pass"), True)
+        check("multirow reaches per-chain log-fraction path",
+              "pearson_logfraction_TRB" in base_report, True)
+        check("multirow shared CDR3aa >=5",
+              base_report.get("n_cdr3_shared_TRB", 0) >= 5, True)
+
+    multirow_mutants = [
+        ("single negative MiXCR fraction", set_first_tool("mixcr", "-0.5")),
+        ("single negative TRUST4 fraction", set_first_tool("trust4", "-0.5")),
+        ("negative fraction in both tools", set_both_first("-0.5")),
+        ("compensating negative TRUST4 fractions",
+         set_tool_fractions("trust4", ["0.5", "-0.5", "0.5", "0.5", "0", "0"])),
+        ("all TRUST4 fractions negative", set_tool_fractions("trust4", ["-0.5"] * 6)),
+    ]
+    for label, mutate in multirow_mutants:
+        with tempfile.TemporaryDirectory() as td:
+            d, proc_std = build_multirow(td)
+            check(f"multirow {label}: standardize baseline ok", proc_std.returncode, 0)
+            rewrite_unified_rows(d / f"{BARCODE}.unified.tsv", mutate)
+            try:
+                report_row = vb.verify_sample(str(d))
+                vs_exc = None
+            except Exception as exc:
+                report_row = {}
+                vs_exc = f"{type(exc).__name__}: {exc}"
+            check(f"multirow {label}: verify_sample no exception", vs_exc, None)
+            check(f"multirow {label}: verify_sample fails",
+                  report_row.get("pass"), False)
+            problems = report_row.get("consistency_problems", [])
+            negative_problems = [p for p in problems if "negative clone_fraction" in p]
+            check(f"multirow {label}: structured negative clone_fraction",
+                  len(negative_problems) >= 1, True)
+            if "both tools" in label:
+                check(f"multirow {label}: both tools flagged",
+                      len(negative_problems) >= 2, True)
+            check(f"multirow {label}: conservation check preserved",
+                  report_row.get("conservation_ok") is False
+                  and "expected" in report_row.get("conservation_detail", ""), True)
+            out_json = pathlib.Path(td) / "report.json"
+            proc = subprocess.run(
+                [sys.executable, "-I", str(SCRIPTS / "verify_batch.py"),
+                 "--results", str(pathlib.Path(td) / "results"),
+                 "--json", str(out_json)],
+                capture_output=True, text=True)
+            check(f"multirow {label}: CLI exit 1", proc.returncode, 1)
+            check(f"multirow {label}: CLI no traceback",
+                  "Traceback" not in proc.stderr and "Traceback" not in proc.stdout, True)
+            data = json.loads(out_json.read_text()) if out_json.exists() else []
+            check(f"multirow {label}: JSON emitted", len(data), 1)
+            if data:
+                check(f"multirow {label}: JSON pass false",
+                      data[0].get("pass"), False)
+                check(f"multirow {label}: JSON negative problem",
+                      any("negative clone_fraction" in p
+                          for p in data[0].get("consistency_problems", [])), True)
+                check(f"multirow {label}: JSON conservation failed",
+                      data[0].get("conservation_ok") is False, True)
+            proc_ok = subprocess.run(
+                [sys.executable, "-I", str(SCRIPTS / "verify_batch.py"),
+                 "--results", str(pathlib.Path(td) / "results"),
+                 "--print-ok-count"],
+                capture_output=True, text=True)
+            check(f"multirow {label}: print-ok-count exit 0", proc_ok.returncode, 0)
+            check(f"multirow {label}: print-ok-count no traceback",
+                  "Traceback" not in proc_ok.stderr and "Traceback" not in proc_ok.stdout,
+                  True)
+            check(f"multirow {label}: print-ok-count outputs 0",
+                  proc_ok.stdout.strip(), "0")
+
+    # Round-4 mutation: restoring the negative-blind check_self_consistency
+    # misses compensating 0.5/-0.5 fractions summing to 1.0; fixed code flags
+    # the negative row before the sum check.
+    with tempfile.TemporaryDirectory() as td:
+        src = (SCRIPTS / "verify_batch.py").read_text()
+        neg_block = '''        if frac_val < 0:
+            problems.append(f"negative clone_fraction {frac!r}")
+            continue
+        if frac_val > 1:
+            problems.append(f"clone_fraction out of range [0, 1] {frac!r}")
+            continue
+'''
+        check("mutation: negative fraction block present", src.count(neg_block), 1)
+        mut = load_verify_source(td, src.replace(neg_block, ""), "negative_blind")
+        with tempfile.TemporaryDirectory() as sd:
+            d, proc_std = build_multirow(sd)
+            check("mutation negative-blind setup standardize ok", proc_std.returncode, 0)
+            rewrite_unified_rows(
+                d / f"{BARCODE}.unified.tsv",
+                set_tool_fractions("trust4", ["0.5", "-0.5", "0.5", "0.5", "0", "0"]))
+            actual = vb.read_unified(d / f"{BARCODE}.unified.tsv")
+            mut_problems, _ = mut.check_self_consistency(
+                actual, BARCODE, CANCER, str(d))
+            fixed_problems, _ = vb.check_self_consistency(
+                actual, BARCODE, CANCER, str(d))
+            check("mutation: negative-blind sum check misses compensating negative",
+                  mut_problems, [])
+            check("mutation caught: fixed check flags compensating negative",
+                  any("negative clone_fraction" in p for p in fixed_problems), True)
+
+    # Round-4 mutation: restoring negative accumulation in fractions_by_aa and
+    # unguarded math.log10 crashes cross_tool on negative fractions; fixed path
+    # skips invalid values and reports a structured failure.
+    with tempfile.TemporaryDirectory() as td:
+        src = (SCRIPTS / "verify_batch.py").read_text()
+        old_filter = "if not math.isfinite(frac):"
+        new_filter = "if not math.isfinite(frac) or frac < 0 or frac > 1:"
+        check("mutation: fraction filter block present", src.count(new_filter), 1)
+        mutated = src.replace(new_filter, old_filter)
+        start = mutated.index("def _safe_log_fraction(value):")
+        end = mutated.index("\n\ndef cross_tool(", start)
+        mutated = (mutated[:start]
+                   + "def _safe_log_fraction(value):\n"
+                   + "    return math.log10(value + 1e-12)"
+                   + mutated[end:])
+        mut = load_verify_source(td, mutated, "math_log10_crash")
+        with tempfile.TemporaryDirectory() as sd:
+            d, proc_std = build_multirow(sd)
+            check("mutation log10 setup standardize ok", proc_std.returncode, 0)
+            rewrite_unified_rows(
+                d / f"{BARCODE}.unified.tsv",
+                set_first_tool("trust4", "-0.5"))
+            try:
+                mut.verify_sample(str(d))
+                raised = None
+            except ValueError as exc:
+                raised = type(exc).__name__
+            check("mutation caught: restored math.log10 crashes verify_sample",
+                  raised, "ValueError")
+            fixed_report = vb.verify_sample(str(d))
+            check("mutation: fixed verify_sample returns failing report",
+                  fixed_report.get("pass"), False)
+            check("mutation: fixed verify_sample reports negative fraction",
+                  any("negative clone_fraction" in p
+                      for p in fixed_report.get("consistency_problems", [])), True)
 
     # Round-3 mutation: restoring the unguarded float() in cross_tool.usage
     # crashes verify_sample on malformed unified read_count; the fixed path
