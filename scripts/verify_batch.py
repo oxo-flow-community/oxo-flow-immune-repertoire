@@ -127,53 +127,92 @@ def _airr_header_problem(header):
     return f"invalid AIRR header: does not match the canonical {expected_n}-column header"
 
 
+_AIRR_SCAN_CHUNK = 64 * 1024
+_AIRR_HEADER_MAX_BYTES = 4096  # canonical header is 235 bytes
+
+
 def _trust4_airr_info(sample_dir, barcode):
-    """Strictly inspect the TRUST4 AIRR table header in bounded reads.
+    """Strictly inspect the TRUST4 AIRR table in bounded-memory chunk reads.
+
+    Scans the WHOLE file for NUL bytes: check_tsv_integrity decodes NUL as
+    valid UTF-8 and only checks column counts, and the QUOTE_NONE AIRR parser
+    accepts NUL inside fields, so a NUL in a populated body field would
+    otherwise pass completeness, conservation and verify_sample. Only the
+    (capped) first line and whether a second line exists are retained.
 
     Returns {"status", "problem", "header_only"}:
       missing      file absent / broken symlink (problem None)
-      invalid      unreadable, invalid UTF-8, binary/NUL, empty, truncated, or
-                   a header that is not the exact canonical 24-column header
-                   (problem is a structured reason)
+      invalid      unreadable, binary/NUL anywhere, invalid UTF-8 in the
+                   header, empty, truncated, oversized header, or a header
+                   that is not the exact canonical 24-column header (problem
+                   is a structured reason)
       header_only  canonical header as the only line, ending in LF
       populated    canonical header followed by at least one more line
 
-    Decoding is strict and bounded to the first two lines: a populated body is
-    fully decoded later by check_tsv_integrity/parse_trust4_airr, whose decode
-    errors are reported structurally instead of escaping as tracebacks.
+    Header UTF-8 is decoded strictly here; a populated body is fully decoded
+    later by check_tsv_integrity/parse_trust4_airr, whose decode errors are
+    reported structurally instead of escaping as tracebacks.
     """
     airr = os.path.join(sample_dir, f"{barcode}.trust4_airr.tsv")
+    first_line = bytearray()
+    first_complete = False
+    has_second_line = False
+    total = 0
     try:
         with open(airr, "rb") as f:
-            raw_first = f.readline()
-            raw_second = f.readline()
+            while True:
+                chunk = f.read(_AIRR_SCAN_CHUNK)
+                if not chunk:
+                    break
+                if b"\x00" in chunk:
+                    return {"status": "invalid",
+                            "problem": "binary/NUL content in AIRR table",
+                            "header_only": False}
+                total += len(chunk)
+                if first_complete:
+                    has_second_line = True
+                    continue
+                newline = chunk.find(b"\n")
+                if newline == -1:
+                    if len(first_line) + len(chunk) > _AIRR_HEADER_MAX_BYTES:
+                        return {"status": "invalid",
+                                "problem": (f"invalid AIRR header: header line "
+                                            f"longer than {_AIRR_HEADER_MAX_BYTES} bytes"),
+                                "header_only": False}
+                    first_line.extend(chunk)
+                    continue
+                line_end = newline + 1
+                if len(first_line) + line_end > _AIRR_HEADER_MAX_BYTES:
+                    return {"status": "invalid",
+                            "problem": (f"invalid AIRR header: header line "
+                                        f"longer than {_AIRR_HEADER_MAX_BYTES} bytes"),
+                            "header_only": False}
+                first_line.extend(chunk[:line_end])
+                first_complete = True
+                if line_end < len(chunk):
+                    has_second_line = True
     except FileNotFoundError:
         return {"status": "missing", "problem": None, "header_only": False}
     except OSError as exc:
         return {"status": "invalid", "problem": f"unreadable: {exc}",
                 "header_only": False}
-    if not raw_first:
+    if total == 0:
         return {"status": "invalid", "problem": "empty file",
                 "header_only": False}
-    if b"\x00" in raw_first:
-        return {"status": "invalid",
-                "problem": "binary/NUL content in AIRR table",
-                "header_only": False}
     try:
-        first = raw_first.decode("utf-8")
+        first = bytes(first_line).decode("utf-8")
     except UnicodeDecodeError as exc:
         return {"status": "invalid", "problem": f"invalid utf-8: {exc}",
                 "header_only": False}
-    has_newline = first.endswith("\n")
-    header = first[:-1] if has_newline else first
+    header = first[:-1] if first_complete else first
     problem = _airr_header_problem(header)
     if problem is not None:
         return {"status": "invalid", "problem": problem, "header_only": False}
-    if not has_newline:
+    if not first_complete:
         return {"status": "invalid",
                 "problem": "truncated: no trailing newline",
                 "header_only": False}
-    if not raw_second:
+    if not has_second_line:
         return {"status": "header_only", "problem": None, "header_only": True}
     return {"status": "populated", "problem": None, "header_only": False}
 
@@ -232,7 +271,9 @@ def check_completeness(sample_dir, barcode):
     import check_tsv_integrity as cti
     missing = []
     airr_info = _trust4_airr_info(sample_dir, barcode)
-    zero_native_problems = _trust4_zero_clone_native_problems(sample_dir, barcode)
+    zero_native_problems = (
+        _trust4_zero_clone_native_problems(sample_dir, barcode)
+        if airr_info["header_only"] else {})
     airr_name = f"{barcode}.trust4_airr.tsv"
     native_names = {f"{barcode}.{name}" for name in TRUST4_NATIVE_FILES}
     for rule, patterns in RULES.items():
@@ -285,6 +326,7 @@ def check_completeness(sample_dir, barcode):
                         continue
                 if (os.path.getsize(path) == 0
                         and base.endswith(("_cdr3.out", "_report.tsv"))
+                        and airr_info["header_only"]
                         and _trust4_zero_clone(sample_dir, barcode)):
                     continue
                 ok, detail = cti.check(path)
@@ -315,17 +357,19 @@ def provenance(sample_dir, barcode):
 
 def check_conservation(sample_dir, barcode, cancer, actual):
     """Rebuild the expected rows from the sources with the production parser."""
-    zero_problems = _trust4_zero_clone_native_problems(sample_dir, barcode)
-    if zero_problems:
-        details = ", ".join(
-            f"{name}: {message}" for name, message in sorted(zero_problems.items())
-        )
-        return False, f"trust4 zero-clone contract violation ({details})"
     airr_info = _trust4_airr_info(sample_dir, barcode)
     if airr_info["problem"] is not None:
         return False, f"trust4 AIRR invalid ({airr_info['problem']})"
     if airr_info["status"] == "missing":
         return False, "trust4 AIRR missing"
+    zero_problems = (
+        _trust4_zero_clone_native_problems(sample_dir, barcode)
+        if airr_info["header_only"] else {})
+    if zero_problems:
+        details = ", ".join(
+            f"{name}: {message}" for name, message in sorted(zero_problems.items())
+        )
+        return False, f"trust4 zero-clone contract violation ({details})"
     mixcr_path = os.path.join(sample_dir, f"{barcode}.mixcr.clones.tsv")
     airr_path = os.path.join(sample_dir, f"{barcode}.trust4_airr.tsv")
     # Use the SAME per-sample count_unit as standardize: MiXCR counts pairs on

@@ -125,13 +125,14 @@ fail-closed: a header-only TRUST4 AIRR table is accepted only when its header
 is the exact canonical 24-column Trust4 AIRR header (same order, no duplicates
 or extras) **and** BOTH native files (`trust4_cdr3.out`, `trust4_report.tsv`)
 exist and are truly empty. Blank/whitespace-only, partial, truncated,
-duplicate/extra-column, reordered, NUL/binary and invalid-UTF-8 AIRR tables
-fail with structured reasons instead of being accepted or aborting the report;
+duplicate/extra-column, reordered, NUL/binary bytes anywhere in the AIRR file
+(header or populated body), and invalid-UTF-8 AIRR tables fail with structured
+reasons instead of being accepted or aborting the report;
 populated, missing or one-missing natives beside a header-only AIRR table fail
 both completeness and conservation checks (`test/verify_batch_zero_clone_selftest.py`
-covers populated/missing/one-missing natives, malformed headers, invalid UTF-8
-verify_sample/CLI JSON, and source mutations reverting the old line-count-only
-helper).
+covers populated/missing/one-missing natives, malformed headers, whole-file
+NUL/binary body fields, invalid UTF-8 verify_sample/CLI JSON, and source
+mutations reverting the old line-count-only and header-only-NUL helpers).
 The driver additionally cancels leftover jobs from a previous generation and
 an output-count guard turns `rc=0` with missing samples into a retry. Details
 and the upstream analysis: `docs/oxoflow_issue_cluster_backend.md`,
