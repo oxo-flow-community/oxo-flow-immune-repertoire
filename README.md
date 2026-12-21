@@ -120,7 +120,33 @@ last action**; "all outputs exist" then means "the rule really finished".
 Before launch, each rule also clears its own stale outputs (undeclared
 per-chain exports, native/scratch files, old sentinels and result sentinels)
 so a rerun, zero-clone sample or failed job can never inherit files from a
-previous run.
+previous run. `verify_batch.py` enforces the zero-clonotype contract
+fail-closed: a header-only TRUST4 AIRR table is accepted only when its header
+is the exact canonical 24-column Trust4 AIRR header (same order, no duplicates
+or extras) **and** BOTH native files (`trust4_cdr3.out`, `trust4_report.tsv`)
+exist and are truly empty. Blank/whitespace-only, partial, truncated,
+duplicate/extra-column, reordered, NUL/binary bytes anywhere in the AIRR file
+(header or populated body), and invalid-UTF-8 AIRR tables fail with structured
+reasons instead of being accepted or aborting the report;
+populated, missing or one-missing natives beside a header-only AIRR table fail
+both completeness and conservation checks. `standardize_clonotypes.py` is also
+fail-closed (structured `ERROR:` on stderr, exit 2, previous unified table left
+untouched) on binary/NUL bytes anywhere in MiXCR/AIRR/readinfo inputs and on
+blank, non-numeric, non-finite, negative, fractional or control-byte count
+fields, so control bytes can never enter `unified.tsv`; `verify_batch.py`
+validates every unified `read_count` and `clone_fraction` row as finite,
+non-negative and (for fractions) at most 1 before fraction-sum checks, skips
+invalid values in per-chain log-fraction comparisons, and never crashes on a
+legacy/malformed unified table: conservation still runs for malformed numeric
+values, while invalid UTF-8/CSV or unreadable unified tables produce a
+structured failing report (conservation marked unreadable) so normal verify,
+`--json` and `--print-ok-count` all emit structured output without a traceback
+(`test/verify_batch_zero_clone_selftest.py` and
+`test/standardize_clonotypes_selftest.py` cover populated/missing/one-missing
+natives, malformed headers, whole-file NUL/binary body fields, invalid UTF-8,
+consensus_count NUL end-to-end, multi-row negative/compensating fractions,
+malformed/unreadable unified tables, CLI JSON, and source mutations reverting
+the old helpers).
 The driver additionally cancels leftover jobs from a previous generation and
 an output-count guard turns `rc=0` with missing samples into a retry. Details
 and the upstream analysis: `docs/oxoflow_issue_cluster_backend.md`,
