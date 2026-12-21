@@ -1,23 +1,34 @@
 #!/usr/bin/env python3
-"""Regression test for the zero-clonotype TRUST4 stub (2026-12-08 audit H1).
+"""Regression tests for the TRUST4 zero-clone contract and AIRR header checks.
 
 TRUST4 writes no native output when a sample has zero clonotypes. The trust4
-rule records that state as an EMPTY cdr3.out/report.tsv plus a header-only
-AIRR table, but verify_batch used to reject any empty file, so such a sample
-could never count toward EXPECTED and a shard could never finish cleanly.
+rule records that state as an EMPTY cdr3.out/report.tsv plus a canonical
+header-only AIRR table, but verify_batch used to reject any empty file, so such
+a sample could never count toward EXPECTED and a shard could never finish
+cleanly. Later verification must also reject populated/missing natives beside a
+header-only AIRR table, malformed AIRR headers, and invalid UTF-8 without
+crashing verify_sample or the JSON report.
 
 Cases:
-  1. header-only AIRR + empty natives  -> completeness passes, sample passes
-  2. populated AIRR + empty natives    -> both natives reported (truncation)
+  1. canonical header-only AIRR + empty natives -> completeness passes, sample passes
+  2. populated AIRR + empty natives -> both natives reported (truncation)
   3. header-only AIRR + truncated native -> still reported
-  4. missing trust4.done               -> reported
+  4. populated natives + header-only AIRR -> explicit contract violation
+  5. missing / one-missing natives + header-only AIRR -> explicit contract violation
+  6. malformed AIRR headers (blank/whitespace, partial, duplicate, extra,
+     missing/reordered, truncated, NUL/binary) -> fail closed with structured reason
+  7. invalid UTF-8 AIRR (header-only and populated paths) -> structured errors,
+     verify_sample and CLI --json report still emitted
+  8. missing trust4.done -> reported
+  9. source mutations restoring the old line-count-only helper fail
 
 Run: python3 -I test/verify_batch_zero_clone_selftest.py
 """
 import importlib.util
-import os
+import json
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -26,6 +37,8 @@ SCRIPTS = ROOT / "scripts"
 BARCODE = "TCGA-AA-0001-01A-01R-1022-07"
 CANCER = "COAD"
 SAMPLE_ID = "00000000-0000-0000-0000-000000000001"
+CDR3_HEADER = b"#count\tfrequency\tCDR3nt\tCDR3aa\tV\tD\tJ\tC\n"
+REPORT_HEADER = b"count\tfrequency\tCDR3nt\tCDR3aa\tV\tD\tJ\tC\n"
 
 
 def load(name):
@@ -37,9 +50,10 @@ def load(name):
 
 sc = load("standardize_clonotypes")
 vb = load("verify_batch")
+TRUST4_TEMPLATE = (SCRIPTS / "templates/trust4_airr_header.tsv").read_bytes()
 
 
-def build(td, airr_rows=0, cdr3=b"", report=b""):
+def build(td, airr_rows=0, cdr3=b"", report=b"", airr=None, drop=()):
     d = pathlib.Path(td) / "results" / CANCER / "TCGA-AA-0001" / SAMPLE_ID
     d.mkdir(parents=True)
     shutil.copy(SCRIPTS / "templates/mixcr_clones_header.tsv",
@@ -47,15 +61,21 @@ def build(td, airr_rows=0, cdr3=b"", report=b""):
     (d / f"{BARCODE}.mixcr.qc.json").write_text("[]\n")
     (d / f"{BARCODE}.mixcr.done").write_text("mixcr-v2 genomic-only threads=4 xmx=40g 2026-12-08\n")
     (d / f"{BARCODE}.mixcr.readinfo.tsv").write_text("u\t75\tpaired-end\t163\n")
-    (d / f"{BARCODE}.trust4_cdr3.out").write_bytes(cdr3)
-    (d / f"{BARCODE}.trust4_report.tsv").write_bytes(report)
-    shutil.copy(SCRIPTS / "templates/trust4_airr_header.tsv",
-                d / f"{BARCODE}.trust4_airr.tsv")
-    if airr_rows:
-        header = (d / f"{BARCODE}.trust4_airr.tsv").read_text().rstrip("\n").split("\t")
-        with open(d / f"{BARCODE}.trust4_airr.tsv", "a") as f:
-            for i in range(airr_rows):
-                f.write("\t".join(f"x{i}" for _ in header) + "\n")
+    if "trust4_cdr3.out" not in drop:
+        (d / f"{BARCODE}.trust4_cdr3.out").write_bytes(cdr3)
+    if "trust4_report.tsv" not in drop:
+        (d / f"{BARCODE}.trust4_report.tsv").write_bytes(report)
+    if "trust4_airr.tsv" not in drop:
+        if airr is None:
+            shutil.copy(SCRIPTS / "templates/trust4_airr_header.tsv",
+                        d / f"{BARCODE}.trust4_airr.tsv")
+            if airr_rows:
+                header = (d / f"{BARCODE}.trust4_airr.tsv").read_text().rstrip("\n").split("\t")
+                with open(d / f"{BARCODE}.trust4_airr.tsv", "a") as f:
+                    for i in range(airr_rows):
+                        f.write("\t".join(f"x{i}" for _ in header) + "\n")
+        else:
+            (d / f"{BARCODE}.trust4_airr.tsv").write_bytes(airr)
     (d / f"{BARCODE}.trust4.done").write_text("ok\n")
     (d / f"{BARCODE}.unified.tsv").write_text("\t".join(sc.COLUMNS) + "\n")
     (d / f"{BARCODE}.unified.done").write_text("ok\n")
@@ -63,20 +83,58 @@ def build(td, airr_rows=0, cdr3=b"", report=b""):
     return d
 
 
+OLD_LINE_COUNT_INFO = '''def _trust4_airr_info(sample_dir, barcode):
+    airr = os.path.join(sample_dir, f"{barcode}.trust4_airr.tsv")
+    try:
+        with open(airr, newline="") as f:
+            n = sum(1 for _ in f)
+    except OSError:
+        return {"status": "missing", "problem": None, "header_only": False}
+    return {"status": "header_only" if n == 1 else "populated",
+            "problem": None, "header_only": n == 1}
+'''
+
+
+def load_mutated_verify(td):
+    """Load verify_batch with the pre-fix line-count-only AIRR helper restored."""
+    model = pathlib.Path(td) / "model"
+    (model / "scripts").mkdir(parents=True)
+    for dep in ("standardize_clonotypes.py", "repertoire_sets.py",
+                "sample_metrics.py", "check_tsv_integrity.py"):
+        (model / "scripts" / dep).symlink_to(SCRIPTS / dep)
+    src = (SCRIPTS / "verify_batch.py").read_text()
+    start = src.index("def _trust4_airr_info(sample_dir, barcode):")
+    end = src.index("\n\ndef _trust4_airr_header_only(")
+    mutated = src[:start] + OLD_LINE_COUNT_INFO.rstrip("\n") + src[end:]
+    path = model / "scripts" / "verify_batch.py"
+    path.write_text(mutated)
+    spec = importlib.util.spec_from_file_location("verify_batch_mutated_header", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def main():
     failures = 0
+    total = 0
 
     def check(name, got, want):
-        nonlocal failures
+        nonlocal failures, total
+        total += 1
         ok = got == want
         failures += 0 if ok else 1
         print(("PASS" if ok else "FAIL") + f"  {name}: got {got!r}, want {want!r}")
+
+    check("canonical AIRR columns match template",
+          "\t".join(vb.TRUST4_AIRR_COLUMNS) + "\n", TRUST4_TEMPLATE.decode())
 
     with tempfile.TemporaryDirectory() as td:
         d = build(td)
         check("zero-clone completeness", vb.check_completeness(str(d), BARCODE), [])
         report = vb.verify_sample(str(d))
         check("zero-clone verify_sample pass", report.get("pass"), True)
+        check("zero-clone conservation", vb.check_conservation(str(d), BARCODE, CANCER, []),
+              (True, ""))
 
     with tempfile.TemporaryDirectory() as td:
         d = build(td, airr_rows=1)
@@ -93,13 +151,11 @@ def main():
 
     # Header-only AIRR beside a populated (structurally valid) native file is
     # the zero-clone contract violation the old AIRR-line-only check missed.
-    cdr3_header = b"#count\tfrequency\tCDR3nt\tCDR3aa\tV\tD\tJ\tC\n"
-    report_header = b"count\tfrequency\tCDR3nt\tCDR3aa\tV\tD\tJ\tC\n"
     for label, kwargs, bad_native in (
-        ("populated cdr3.out + empty report", {"cdr3": cdr3_header, "report": b""}, "trust4_cdr3.out"),
-        ("empty cdr3.out + populated report", {"cdr3": b"", "report": report_header}, "trust4_report.tsv"),
+        ("populated cdr3.out + empty report", {"cdr3": CDR3_HEADER, "report": b""}, "trust4_cdr3.out"),
+        ("empty cdr3.out + populated report", {"cdr3": b"", "report": REPORT_HEADER}, "trust4_report.tsv"),
         ("populated cdr3.out + populated report",
-         {"cdr3": cdr3_header, "report": report_header}, "trust4_cdr3.out"),
+         {"cdr3": CDR3_HEADER, "report": REPORT_HEADER}, "trust4_cdr3.out"),
     ):
         with tempfile.TemporaryDirectory() as td:
             d = build(td, **kwargs)
@@ -114,10 +170,160 @@ def main():
             report = vb.verify_sample(str(d))
             check(f"{label}: verify_sample fails", report.get("pass"), False)
 
+    # Missing / one-missing natives beside header-only AIRR must fail with the
+    # documented explicit contract message (defect 3: the generic missing
+    # short-circuit used to hide it in check_completeness).
+    native_contract = "missing native file with header-only AIRR table"
+    with tempfile.TemporaryDirectory() as td:
+        d = build(td, drop=("trust4_cdr3.out", "trust4_report.tsv"))
+        missing = vb.check_completeness(str(d), BARCODE)
+        check("both natives missing: explicit contract entries", sorted(missing), sorted([
+            f"trust4:{BARCODE}.trust4_cdr3.out ({native_contract})",
+            f"trust4:{BARCODE}.trust4_report.tsv ({native_contract})",
+        ]))
+        ok, detail = vb.check_conservation(str(d), BARCODE, CANCER, [])
+        check("both natives missing: conservation fails closed", ok, False)
+        check("both natives missing: conservation names both",
+              "zero-clone contract violation" in detail and native_contract in detail
+              and "trust4_cdr3.out" in detail and "trust4_report.tsv" in detail, True)
+        check("both natives missing: verify_sample fails",
+              vb.verify_sample(str(d)).get("pass"), False)
+
+    for missing_name, other_name in (("trust4_cdr3.out", "trust4_report.tsv"),
+                                     ("trust4_report.tsv", "trust4_cdr3.out")):
+        with tempfile.TemporaryDirectory() as td:
+            d = build(td, drop=(missing_name,))
+            missing = vb.check_completeness(str(d), BARCODE)
+            check(f"one native missing ({missing_name}): explicit contract entries",
+                  sorted(missing), sorted([
+                      f"trust4:{BARCODE}.{missing_name} ({native_contract})",
+                      f"trust4:{BARCODE}.{other_name} (empty file)",
+                  ]))
+            ok, detail = vb.check_conservation(str(d), BARCODE, CANCER, [])
+            check(f"one native missing ({missing_name}): conservation fails closed",
+                  ok, False)
+            check(f"one native missing ({missing_name}): conservation detail",
+                  "zero-clone contract violation" in detail
+                  and missing_name in detail and native_contract in detail, True)
+            check(f"one native missing ({missing_name}): verify_sample fails",
+                  vb.verify_sample(str(d)).get("pass"), False)
+
+    # Genuine canonical-header validation for header-only AIRR tables (defect 1).
+    header_cols = list(vb.TRUST4_AIRR_COLUMNS)
+    malformed_headers = [
+        ("blank line", b"\n", "blank or whitespace-only"),
+        ("whitespace-only", b" \t \n", "blank or whitespace-only"),
+        ("partial header", b"sequence_id\tlocus\n", "missing="),
+        ("single column header", b"sequence_id\n", "got 1 column"),
+        ("binary NUL line", b"\x00\n", "binary/NUL"),
+        ("NUL inside header", b"sequence_id\x00\t"
+         + b"\t".join(c.encode() for c in header_cols[1:]) + b"\n", "binary/NUL"),
+        ("duplicate column",
+         ("\t".join(header_cols[:-1] + [header_cols[0]]) + "\n").encode(),
+         "duplicate column"),
+        ("extra column",
+         ("\t".join(header_cols + ["extra"]) + "\n").encode(),
+         "unexpected=['extra']"),
+        ("missing column",
+         ("\t".join(header_cols[:-1]) + "\n").encode(),
+         "missing=['consensus_count']"),
+        ("reordered columns",
+         ("\t".join([header_cols[1], header_cols[0]] + header_cols[2:]) + "\n").encode(),
+         "canonical order"),
+        ("truncated header no newline",
+         ("\t".join(header_cols)).encode(), "truncated: no trailing newline"),
+        ("CRLF header",
+         ("\t".join(header_cols) + "\r\n").encode(), "invalid AIRR header"),
+    ]
+    for label, airr_bytes, expected_reason in malformed_headers:
+        with tempfile.TemporaryDirectory() as td:
+            d = build(td, airr=airr_bytes)
+            missing = vb.check_completeness(str(d), BARCODE)
+            check(f"malformed header ({label}): structured completeness reason",
+                  any(f"trust4:{BARCODE}.trust4_airr.tsv" in m and expected_reason in m
+                      for m in missing), True)
+            report = vb.verify_sample(str(d))
+            check(f"malformed header ({label}): verify_sample fails",
+                  report.get("pass"), False)
+            ok, detail = vb.check_conservation(str(d), BARCODE, CANCER, [])
+            check(f"malformed header ({label}): conservation fails closed",
+                  ok is False and expected_reason in detail, True)
+            check(f"malformed header ({label}): not header-only",
+                  vb._trust4_airr_header_only(str(d), BARCODE), False)
+
+    with tempfile.TemporaryDirectory() as td:
+        d = build(td, airr=b"sequence_id\tlocus\nfoo\tTRB\n")
+        missing = vb.check_completeness(str(d), BARCODE)
+        check("populated noncanonical header rejected",
+              any("trust4_airr.tsv (invalid AIRR header" in m for m in missing), True)
+        check("populated noncanonical header verify_sample fails",
+              vb.verify_sample(str(d)).get("pass"), False)
+
+    # Invalid UTF-8 must be reported structurally for populated and header-only
+    # paths alike, without aborting verify_sample or the JSON report (defect 2).
+    invalid_utf8_cases = [
+        ("invalid utf-8 header-only, empty natives", b"\xff\xfe\n", b"", b""),
+        ("invalid utf-8 header-only, populated natives", b"\xff\xfe\n",
+         CDR3_HEADER, REPORT_HEADER),
+        ("invalid utf-8 body, empty natives",
+         TRUST4_TEMPLATE + b"assemble0\t\xff\n", b"", b""),
+        ("invalid utf-8 body, populated natives",
+         TRUST4_TEMPLATE + b"assemble0\t\xff\n", CDR3_HEADER, REPORT_HEADER),
+    ]
+    for label, airr_bytes, cdr3, report in invalid_utf8_cases:
+        with tempfile.TemporaryDirectory() as td:
+            d = build(td, airr=airr_bytes, cdr3=cdr3, report=report)
+            try:
+                missing = vb.check_completeness(str(d), BARCODE)
+                comp_exc = None
+            except Exception as exc:
+                missing = []
+                comp_exc = f"{type(exc).__name__}: {exc}"
+            check(f"{label}: check_completeness does not raise", comp_exc, None)
+            check(f"{label}: structured invalid utf-8 completeness entry",
+                  any(f"trust4:{BARCODE}.trust4_airr.tsv (invalid utf-8:" in m
+                      for m in missing), True)
+            try:
+                report_row = vb.verify_sample(str(d))
+                vs_exc = None
+            except Exception as exc:
+                report_row = {}
+                vs_exc = f"{type(exc).__name__}: {exc}"
+            check(f"{label}: verify_sample returns a report", vs_exc, None)
+            check(f"{label}: verify_sample fails", report_row.get("pass"), False)
+            check(f"{label}: conservation fails structurally",
+                  report_row.get("conservation_ok") is False
+                  and "utf-8" in report_row.get("conservation_detail", ""), True)
+
+    # CLI report JSON must still be emitted with a structured failure (not a
+    # traceback) on both header-only and populated invalid-UTF-8 paths.
+    for label, airr_bytes, cdr3, report in (
+        ("header-only invalid utf-8", b"\xff\xfe\n", b"", b""),
+        ("populated invalid utf-8 body",
+         TRUST4_TEMPLATE + b"assemble0\t\xff\n", CDR3_HEADER, REPORT_HEADER),
+    ):
+        with tempfile.TemporaryDirectory() as td:
+            build(td, airr=airr_bytes, cdr3=cdr3, report=report)
+            out_json = pathlib.Path(td) / "report.json"
+            proc = subprocess.run(
+                [sys.executable, "-I", str(SCRIPTS / "verify_batch.py"),
+                 "--results", str(pathlib.Path(td) / "results"),
+                 "--json", str(out_json)],
+                capture_output=True, text=True)
+            check(f"cli ({label}): exit 1", proc.returncode, 1)
+            check(f"cli ({label}): no traceback",
+                  "Traceback" not in proc.stderr and "Traceback" not in proc.stdout, True)
+            data = json.loads(out_json.read_text()) if out_json.exists() else []
+            check(f"cli ({label}): report JSON emitted", len(data), 1)
+            if data:
+                check(f"cli ({label}): JSON records invalid utf-8",
+                      any("invalid utf-8" in m for m in data[0].get("missing", [])), True)
+                check(f"cli ({label}): JSON row fails", data[0].get("pass"), False)
+
     # Mutation self-test: restoring the old AIRR-line-only loophole would let
     # the populated-native sample pass completeness; the new checks catch it.
     with tempfile.TemporaryDirectory() as td:
-        d = build(td, cdr3=cdr3_header, report=b"")
+        d = build(td, cdr3=CDR3_HEADER, report=b"")
         orig_problems = vb._trust4_zero_clone_native_problems
         orig_zero = vb._trust4_zero_clone
         try:
@@ -132,13 +338,51 @@ def main():
         check("mutation: fixed check rejects populated native",
               any("non-empty native file" in m for m in new_missing), True)
 
+    # Source mutation: the pre-fix line-count-only helper accepts malformed
+    # one-line AIRR tables as header-only and raises UnicodeDecodeError on
+    # invalid UTF-8; the fixed helper fails closed structurally in every case.
+    with tempfile.TemporaryDirectory() as td:
+        mut = load_mutated_verify(td)
+        for label, airr_bytes in (("blank", b"\n"),
+                                  ("partial header", b"sequence_id\tlocus\n"),
+                                  ("binary NUL", b"\x00\n")):
+            with tempfile.TemporaryDirectory() as sd:
+                d = build(sd, airr=airr_bytes)
+                check(f"mutation: old line-count helper accepts {label} AIRR",
+                      mut.check_completeness(str(d), BARCODE), [])
+                check(f"mutation: fixed check rejects {label} AIRR",
+                      vb.check_completeness(str(d), BARCODE) != [], True)
+                if label in ("blank", "partial header"):
+                    check(f"mutation: old line-count helper lets {label} sample pass",
+                          mut.verify_sample(str(d)).get("pass"), True)
+                    check(f"mutation: fixed path fails {label} sample",
+                          vb.verify_sample(str(d)).get("pass"), False)
+        with tempfile.TemporaryDirectory() as sd:
+            d = build(sd, airr=b"\xff\xfe\n")
+            try:
+                mut.check_completeness(str(d), BARCODE)
+                raised = None
+            except UnicodeDecodeError as exc:
+                raised = type(exc).__name__
+            check("mutation caught: old text-mode helper raises UnicodeDecodeError",
+                  raised, "UnicodeDecodeError")
+            try:
+                mut.verify_sample(str(d))
+                vs_raised = None
+            except UnicodeDecodeError as exc:
+                vs_raised = type(exc).__name__
+            check("mutation caught: old text-mode helper aborts verify_sample",
+                  vs_raised, "UnicodeDecodeError")
+            check("mutation: fixed helper returns structured invalid utf-8",
+                  any("invalid utf-8" in m
+                      for m in vb.check_completeness(str(d), BARCODE)), True)
+
     with tempfile.TemporaryDirectory() as td:
         d = build(td)
         (d / f"{BARCODE}.trust4.done").unlink()
         missing = vb.check_completeness(str(d), BARCODE)
         check("missing trust4.done", any("trust4.done" in m for m in missing), True)
 
-    total = 19
     print(f"{total - failures}/{total} cases pass")
     return 1 if failures else 0
 
