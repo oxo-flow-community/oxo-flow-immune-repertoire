@@ -375,16 +375,25 @@ def check_conservation(sample_dir, barcode, cancer, actual):
     # Use the SAME per-sample count_unit as standardize: MiXCR counts pairs on
     # paired-end and reads on single-end. Assuming read_pair here made every
     # single-end sample fail conservation (2026-11-28 audit H1).
-    layout = sc.read_layout(mixcr_path, barcode)
-    rows = sc.parse_mixcr(mixcr_path, barcode, cancer,
-                          sc.count_unit_for_layout(layout))
+    try:
+        layout = sc.read_layout(mixcr_path, barcode)
+        mixcr_rows = sc.parse_mixcr(mixcr_path, barcode, cancer,
+                                    sc.count_unit_for_layout(layout))
+    except sc.StandardizeInputError as exc:
+        return False, f"invalid MiXCR input: {exc}"
+    except UnicodeDecodeError as exc:
+        return False, f"invalid utf-8 in MiXCR input: {exc}"
+    except (OSError, csv.Error) as exc:
+        return False, f"unreadable MiXCR input: {exc}"
     try:
         trust4_rows = sc.parse_trust4_airr(airr_path, barcode, cancer)
+    except sc.StandardizeInputError as exc:
+        return False, f"invalid TRUST4 AIRR: {exc}"
     except UnicodeDecodeError as exc:
         return False, f"invalid utf-8 in TRUST4 AIRR: {exc}"
     except (OSError, csv.Error) as exc:
         return False, f"unreadable TRUST4 AIRR: {exc}"
-    rows += trust4_rows
+    rows = mixcr_rows + trust4_rows
     expected = [as_tuple(r) for r in sc.assign_chain_fractions(rows)]
     got = [as_tuple(r) for r in actual]
     if sorted(expected) == sorted(got):
@@ -405,26 +414,37 @@ def check_self_consistency(actual, barcode, cancer, sample_dir):
     ambiguous_rows = 0
     sums = {}
     for r in actual:
-        rc = r["read_count"]
+        rc = r.get("read_count", "")
         try:
             val = float(rc)
-        except ValueError:
+        except (TypeError, ValueError):
             problems.append(f"non-numeric read_count {rc!r}")
+            continue
+        if not math.isfinite(val):
+            problems.append(f"non-finite read_count {rc!r}")
             continue
         if val < 0:
             problems.append(f"negative read_count {rc}")
-        frac = r["clone_fraction"]
+        frac = r.get("clone_fraction", "")
         if frac == "" :
             if val > 0:
                 problems.append("empty clone_fraction on a positive count")
             continue
-        key = (r["tool"], r["chain"])
-        sums[key] = sums.get(key, 0.0) + float(frac)
-        if r["tool"] == "mixcr" and str(rc) != str(r["clone_count"]):
+        try:
+            frac_val = float(frac)
+        except (TypeError, ValueError):
+            problems.append(f"non-numeric clone_fraction {frac!r}")
+            continue
+        if not math.isfinite(frac_val):
+            problems.append(f"non-finite clone_fraction {frac!r}")
+            continue
+        key = (r.get("tool", ""), r.get("chain", ""))
+        sums[key] = sums.get(key, 0.0) + frac_val
+        if r.get("tool") == "mixcr" and str(rc) != str(r.get("clone_count", "")):
             problems.append("mixcr clone_count != read_count")
-        v = r["v_gene"]
+        v = r.get("v_gene", "")
         if v:
-            inferred = sc.infer_chain(v, r["j_gene"])
+            inferred = sc.infer_chain(v, r.get("j_gene", ""))
             # Only a different RECEPTOR SYSTEM is a defect. Within the TCR,
             # cross-locus rearrangements are real biology — TRDV1 rearranges
             # to TRAJ segments and TRUST4 reports locus=TRA for those; the
@@ -438,17 +458,18 @@ def check_self_consistency(actual, barcode, cancer, sample_dir):
             # V=TRBV21-1 with J=IGHJ4 and C=IGHG1, a TCR/Ig trans-rearrangement.
             # There is no chain claim, so there is nothing to disagree with;
             # count them instead of failing, and keep them visible.
-            if r["chain"] == "ambiguous":
+            if r.get("chain") == "ambiguous":
                 ambiguous_rows += 1
-            elif (inferred and r["chain"]
-                    and system.get(inferred) != system.get(r["chain"])):
-                problems.append(f"chain {r['chain']} disagrees with V gene {v}")
-        if r["barcode_28"] != barcode:
-            problems.append(f"barcode_28 {r['barcode_28']} != {barcode}")
-        if r["barcode_12"] != "-".join(barcode.split("-")[:3]):
+            elif (inferred and r.get("chain")
+                    and system.get(inferred) != system.get(r.get("chain"))):
+                problems.append(
+                    f"chain {r.get('chain')} disagrees with V gene {v}")
+        if r.get("barcode_28", "") != barcode:
+            problems.append(f"barcode_28 {r.get('barcode_28', '')} != {barcode}")
+        if r.get("barcode_12", "") != "-".join(barcode.split("-")[:3]):
             problems.append("barcode_12 mismatch")
-        if r["cancer_type"] != cancer:
-            problems.append(f"cancer_type {r['cancer_type']} != {cancer}")
+        if r.get("cancer_type", "") != cancer:
+            problems.append(f"cancer_type {r.get('cancer_type', '')} != {cancer}")
     for key, total in sums.items():
         if not (0.999 <= total <= 1.001):
             problems.append(f"fraction sum {total:.6f} for {key}")
@@ -524,14 +545,22 @@ def cross_tool(actual):
     out = {}
     by_tool = {"mixcr": [], "trust4": []}
     for r in actual:
-        by_tool.setdefault(r["tool"], []).append(r)
+        by_tool.setdefault(r.get("tool", ""), []).append(r)
 
     def usage(tool, chain=None):
         counts = {}
         for r in by_tool.get(tool, []):
-            if (r["v_gene"] and is_productive_cdr3(r)
-                    and (chain is None or r["chain"] == chain)):
-                counts[r["v_gene"]] = counts.get(r["v_gene"], 0) + float(r["read_count"] or 0)
+            if not (r.get("v_gene") and is_productive_cdr3(r)
+                    and (chain is None or r.get("chain") == chain)):
+                continue
+            try:
+                count = float(r.get("read_count") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(count) or count < 0:
+                continue
+            gene = r["v_gene"]
+            counts[gene] = counts.get(gene, 0) + count
         total = sum(counts.values())
         return {g: c / total for g, c in counts.items()} if total else {}
 
@@ -540,12 +569,15 @@ def cross_tool(actual):
         c = {}
         for r in by_tool.get(tool, []):
             if (is_productive_cdr3(r)
-                    and (chain is None or r["chain"] == chain)):
+                    and (chain is None or r.get("chain") == chain)):
                 try:
                     frac = float(r.get("clone_fraction") or "")
                 except (TypeError, ValueError):
                     continue
-                c[r["cdr3_aa"]] = c.get(r["cdr3_aa"], 0.0) + frac
+                if not math.isfinite(frac):
+                    continue
+                aa = r.get("cdr3_aa", "")
+                c[aa] = c.get(aa, 0.0) + frac
         return c
 
     # pooled V-gene Spearman kept for continuity; it is Ig-dominated by design
@@ -555,12 +587,12 @@ def cross_tool(actual):
         out["spearman_vgene_pooled"] = pearson(rank([um[g] for g in genes]),
                                               rank([ut[g] for g in genes]))
 
-    chains = sorted({r["chain"] for r in actual if r["chain"]})
+    chains = sorted({r.get("chain", "") for r in actual if r.get("chain")})
     for chain in chains:
         rows_m = [r for r in by_tool.get("mixcr", [])
-                  if r["chain"] == chain and is_productive_cdr3(r)]
+                  if r.get("chain") == chain and is_productive_cdr3(r)]
         rows_t = [r for r in by_tool.get("trust4", [])
-                  if r["chain"] == chain and is_productive_cdr3(r)]
+                  if r.get("chain") == chain and is_productive_cdr3(r)]
         if not rows_m or not rows_t:
             continue
         # Dedupe-first top-100 UNIQUE CDR3aa (shared with compare_tools):
@@ -578,7 +610,8 @@ def cross_tool(actual):
         # 0.60 as "agreement" would be backwards, so record the universe size
         # and the chance baseline next to every value, and flag the chains where
         # the statistic is degenerate.
-        universe = len({r["cdr3_aa"] for r in rows_m} | {r["cdr3_aa"] for r in rows_t})
+        universe = len({r.get("cdr3_aa", "") for r in rows_m}
+                       | {r.get("cdr3_aa", "") for r in rows_t})
         out[f"universe_{chain}"] = universe
         if len(a) and len(b) and universe:
             # E[J] for two random subsets of these sizes drawn from `universe`
@@ -618,8 +651,8 @@ def verify_sample(sample_dir):
     row["provenance"] = prov_kind
     actual = read_unified(os.path.join(sample_dir, f"{barcode}.unified.tsv"))
     row["rows"] = len(actual)
-    row["rows_mixcr"] = sum(1 for r in actual if r["tool"] == "mixcr")
-    row["rows_trust4"] = sum(1 for r in actual if r["tool"] == "trust4")
+    row["rows_mixcr"] = sum(1 for r in actual if r.get("tool") == "mixcr")
+    row["rows_trust4"] = sum(1 for r in actual if r.get("tool") == "trust4")
 
     ok, detail = check_conservation(sample_dir, barcode, cancer, actual)
     row["conservation_ok"] = ok

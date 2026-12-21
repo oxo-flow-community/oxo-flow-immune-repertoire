@@ -27,11 +27,18 @@ the mixcr rule (paired-end -> read_pair, single-end -> read); TRUST4 always
 counts reads. The output is written to a temp file and renamed into place, so
 a failed re-run leaves the previous table intact.
 
+Input validation is fail-closed: binary/NUL bytes anywhere in the MiXCR,
+TRUST4 AIRR or readinfo inputs, and malformed, non-finite, negative or
+non-integer count fields, raise StandardizeInputError. The CLI prints a
+structured ERROR line to stderr and exits 2 without writing the unified table,
+so control bytes can never enter unified.tsv read_count/clone_count.
+
 Stdlib only — runs in the project pixi env.
 """
 import argparse
 import csv
 import glob
+import math
 import os
 import re
 import sys
@@ -81,6 +88,30 @@ COLUMNS = [
 # silently labelled read_pair.
 COUNT_UNIT = {"mixcr": "read_pair", "trust4": "read"}
 
+_INPUT_SCAN_CHUNK = 64 * 1024
+
+
+class StandardizeInputError(ValueError):
+    """Structured fail-closed input validation error (binary/NUL or bad fields)."""
+
+
+def _reject_binary_input(path, label):
+    """Raise StandardizeInputError if `path` contains any NUL byte."""
+    try:
+        with open(path, "rb") as f:
+            offset = 0
+            while True:
+                chunk = f.read(_INPUT_SCAN_CHUNK)
+                if not chunk:
+                    return
+                pos = chunk.find(b"\x00")
+                if pos != -1:
+                    raise StandardizeInputError(
+                        f"binary/NUL content in {label} input at byte {offset + pos}: {path}")
+                offset += len(chunk)
+    except OSError as exc:
+        raise StandardizeInputError(f"cannot read {label} input {path}: {exc}") from exc
+
 
 def count_unit_for_layout(layout: str) -> str:
     """MiXCR counts pairs on paired-end libraries and reads on single-end."""
@@ -94,9 +125,24 @@ def read_layout(mixcr_path: str, barcode: str) -> str:
     unified `count_unit` always matches the QC `read_layout` column. Only the
     two explicit layout strings are returned; missing/NA/malformed values
     become "" so callers can distinguish "unknown" from a real layout.
+    Binary/NUL or invalid UTF-8 content in an existing readinfo file fails
+    closed rather than silently falling back to paired-end.
     """
     path = os.path.join(os.path.dirname(os.path.abspath(mixcr_path)),
                         f"{barcode}.mixcr.readinfo.tsv")
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return ""
+    if b"\x00" in raw:
+        raise StandardizeInputError(
+            f"binary/NUL content in MiXCR readinfo input: {path}")
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise StandardizeInputError(
+            f"invalid UTF-8 in MiXCR readinfo input {path}: {exc}") from exc
     try:
         with open(path, newline="") as f:
             row = next(csv.reader(f, delimiter="\t"))
@@ -150,11 +196,12 @@ def first_hit(field: str) -> str:
 
 
 def parse_mixcr(path, barcode, cancer, count_unit=COUNT_UNIT["mixcr"]):
+    _reject_binary_input(path, "MiXCR")
     rows = []
     with open(path, newline="") as f:
         reader = csv.DictReader(f, delimiter="\t",
                               quoting=csv.QUOTE_NONE)
-        for r in reader:
+        for row_no, r in enumerate(reader, 2):
             v = strip_allele(first_hit(r.get("allVHitsWithScore", "")))
             j = strip_allele(first_hit(r.get("allJHitsWithScore", "")))
             c = strip_allele(first_hit(r.get("allCHitsWithScore", "")))
@@ -162,6 +209,9 @@ def parse_mixcr(path, barcode, cancer, count_unit=COUNT_UNIT["mixcr"]):
             nt = (r.get("nSeqCDR3") or "").strip()
             if not aa and not nt:
                 continue
+            count = safe_int(r.get("readCount") or r.get("cloneCount") or "",
+                             "MiXCR readCount/cloneCount",
+                             f"{path} row {row_no}")
             rows.append({
                 "barcode_28": barcode,
                 "barcode_15": "-".join(barcode.split("-")[:4]),
@@ -181,9 +231,9 @@ def parse_mixcr(path, barcode, cancer, count_unit=COUNT_UNIT["mixcr"]):
                 # to int ('4472.0' -> 4472) for downstream numeric handling.
                 # clone_fraction is assigned uniformly for both tools by
                 # assign_chain_fractions() (see module docstring).
-                "read_count": safe_int(r.get("readCount") or r.get("cloneCount") or ""),
+                "read_count": count,
                 "clone_fraction": "",
-                "clone_count": safe_int(r.get("readCount") or r.get("cloneCount") or ""),
+                "clone_count": count,
                 "count_unit": count_unit,
             })
     return rows
@@ -198,10 +248,11 @@ def parse_trust4_airr(path, barcode, cancer):
     columns: locus=chain, junction=CDR3 nt (IMGT junction incl. anchors),
     junction_aa=CDR3 aa, consensus_count=reads.
     """
+    _reject_binary_input(path, "TRUST4 AIRR")
     rows = []
     with open(path, newline="") as f:
-        for r in csv.DictReader(f, delimiter="\t",
-                          quoting=csv.QUOTE_NONE):
+        for row_no, r in enumerate(csv.DictReader(f, delimiter="\t",
+                                                  quoting=csv.QUOTE_NONE), 2):
             aa = (r.get("junction_aa") or "").strip()
             nt = (r.get("junction") or "").strip()
             if (not aa or aa == "*") and (not nt or nt == "*"):
@@ -210,7 +261,8 @@ def parse_trust4_airr(path, barcode, cancer):
             j = strip_allele(first_hit(r.get("j_call", "")))
             c = strip_allele(first_hit(r.get("c_call", "")))
             chain = (r.get("locus") or "").strip() or infer_chain(v, j)
-            count = (r.get("consensus_count") or "").strip()
+            count = safe_int(r.get("consensus_count") or "",
+                             "TRUST4 consensus_count", f"{path} row {row_no}")
             rows.append({
                 "barcode_28": barcode,
                 "barcode_15": "-".join(barcode.split("-")[:4]),
@@ -223,26 +275,56 @@ def parse_trust4_airr(path, barcode, cancer):
                 "v_gene": v,
                 "j_gene": j,
                 "c_gene": c,
-                "read_count": safe_int(count),
+                "read_count": count,
                 "clone_fraction": "",
-                "clone_count": safe_int(count),
+                "clone_count": count,
                 "count_unit": COUNT_UNIT["trust4"],
             })
     return rows
 
 
-def safe_int(x):
-    """Normalize numeric-looking counts to int ('4472.0' -> 4472); passthrough otherwise.
+def safe_int(x, field="count", context=""):
+    """Strictly parse a count: finite, non-negative integer value only.
 
-    OverflowError covers 'inf' (float('inf') raises on int()); NaN raises
-    ValueError. Both are passed through unchanged rather than crashing the
-    whole sample.
+    Accepts integer-like float strings produced by MiXCR ('4472.0' -> 4472).
+    Raises StandardizeInputError for blanks, non-numeric text, non-finite
+    values (inf/NaN), negative or fractional values, booleans, and control
+    bytes (NUL included), so malformed input can never be emitted verbatim
+    into unified.tsv read_count/clone_count.
     """
-    try:
-        f = float(x)
-        return int(f) if f == int(f) else f
-    except (TypeError, ValueError, OverflowError):
+    where = f" ({context})" if context else ""
+    if isinstance(x, bool):
+        raise StandardizeInputError(f"invalid {field}{where}: boolean {x!r}")
+    if isinstance(x, int):
+        if x < 0:
+            raise StandardizeInputError(
+                f"invalid {field}{where}: negative count {x}")
         return x
+    if isinstance(x, float):
+        if not math.isfinite(x) or x < 0 or x != int(x):
+            raise StandardizeInputError(
+                f"invalid {field}{where}: not a finite non-negative integer {x!r}")
+        return int(x)
+    if not isinstance(x, str):
+        raise StandardizeInputError(f"invalid {field}{where}: {x!r}")
+    text = x.strip()
+    if not text:
+        raise StandardizeInputError(f"invalid {field}{where}: empty value")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise StandardizeInputError(
+            f"invalid {field}{where}: control byte in {x!r}")
+    try:
+        value = float(text)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise StandardizeInputError(
+            f"invalid {field}{where}: not numeric {x!r}") from exc
+    if not math.isfinite(value):
+        raise StandardizeInputError(
+            f"invalid {field}{where}: non-finite value {x!r}")
+    if value < 0 or value != int(value):
+        raise StandardizeInputError(
+            f"invalid {field}{where}: not a non-negative integer {x!r}")
+    return int(value)
 
 
 def assign_chain_fractions(rows):
@@ -279,11 +361,23 @@ def main():
     if not re.match(r"^TCGA-[A-Z0-9]{2}-[A-Z0-9]{4}-[A-Z0-9]{3}-[A-Z0-9]{3}-[A-Z0-9]{4}-[A-Z0-9]{2}$", args.barcode):
         print(f"WARNING: barcode {args.barcode} does not match TCGA 28-char format", file=sys.stderr)
 
-    layout = read_layout(args.mixcr, args.barcode)
-    mixcr_unit = count_unit_for_layout(layout)
-    rows = parse_mixcr(args.mixcr, args.barcode, args.cancer, mixcr_unit)
-    rows += parse_trust4_airr(args.trust4_airr, args.barcode, args.cancer)
-    rows = assign_chain_fractions(rows)
+    try:
+        layout = read_layout(args.mixcr, args.barcode)
+        mixcr_unit = count_unit_for_layout(layout)
+        rows = parse_mixcr(args.mixcr, args.barcode, args.cancer, mixcr_unit)
+        rows += parse_trust4_airr(args.trust4_airr, args.barcode, args.cancer)
+        rows = assign_chain_fractions(rows)
+    except StandardizeInputError as exc:
+        print(f"ERROR: standardize_clonotypes: {exc}", file=sys.stderr)
+        return 2
+    except UnicodeDecodeError as exc:
+        print(f"ERROR: standardize_clonotypes: invalid UTF-8 input: {exc}",
+              file=sys.stderr)
+        return 2
+    except (OSError, csv.Error) as exc:
+        print(f"ERROR: standardize_clonotypes: unreadable input: {exc}",
+              file=sys.stderr)
+        return 2
 
     # Write then rename: a crash mid-write must never leave a truncated
     # unified.tsv under the previous run's still-present sentinel. The cluster
@@ -312,7 +406,8 @@ def main():
     print(f"wrote {args.output}: {len(rows)} rows (mixcr={n_mixcr}, trust4={n_trust4}; "
           f"count_unit: mixcr={mixcr_unit}, trust4={COUNT_UNIT['trust4']}; "
           f"layout={layout or 'unknown'})")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

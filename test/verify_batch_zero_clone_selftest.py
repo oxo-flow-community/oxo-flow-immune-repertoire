@@ -22,12 +22,17 @@ Cases:
   8. NUL/binary bytes anywhere in the AIRR file, including populated body
      fields (sequence, junction_aa, v_call, locus, consensus_count) and beyond
      the first scan chunk -> structured rejection, CLI JSON nonzero
-  9. missing trust4.done -> reported
- 10. source mutations restoring the old line-count-only helper and the old
-     header-only NUL scan fail
+  9. production standardize_clonotypes.py rejects consensus_count NUL (empty
+     and populated natives); verify_batch emits a failing JSON report without
+     traceback when given a legacy unified row with malformed/NUL read_count or
+     clone_fraction, while preserving conservation checks
+ 10. missing trust4.done -> reported
+ 11. source mutations restoring the old line-count-only helper, the old
+     header-only NUL scan, and the unguarded float() usage crash fail
 
 Run: python3 -I test/verify_batch_zero_clone_selftest.py
 """
+import csv
 import importlib.util
 import json
 import pathlib
@@ -107,6 +112,32 @@ def build(td, airr_rows=0, cdr3=b"", report=b"", airr=None, drop=()):
     return d
 
 
+def run_standardize(sample_dir):
+    d = pathlib.Path(sample_dir)
+    return subprocess.run(
+        [sys.executable, "-I", str(SCRIPTS / "standardize_clonotypes.py"),
+         "--mixcr", str(d / f"{BARCODE}.mixcr.clones.tsv"),
+         "--trust4-airr", str(d / f"{BARCODE}.trust4_airr.tsv"),
+         "--barcode", BARCODE, "--cancer", CANCER,
+         "--output", str(d / f"{BARCODE}.unified.tsv")],
+        capture_output=True, text=True)
+
+
+def rewrite_unified_fields(unified_path, **updates):
+    with open(unified_path, newline="") as f:
+        reader = csv.DictReader(f, delimiter="\t")
+        rows = list(reader)
+        fieldnames = reader.fieldnames
+    for row in rows:
+        for key, value in updates.items():
+            row[key] = value
+    with open(unified_path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames, delimiter="\t",
+                                lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 OLD_LINE_COUNT_INFO = '''def _trust4_airr_info(sample_dir, barcode):
     airr = os.path.join(sample_dir, f"{barcode}.trust4_airr.tsv")
     try:
@@ -157,24 +188,39 @@ HEADER_ONLY_NUL_INFO = r'''def _trust4_airr_info(sample_dir, barcode):
     return {"status": "populated", "problem": None, "header_only": False}
 '''
 
+# Round-3 mutation target: cross_tool.usage's unguarded float(read_count).
+OLD_USAGE = '''    def usage(tool, chain=None):
+        counts = {}
+        for r in by_tool.get(tool, []):
+            if (r["v_gene"] and is_productive_cdr3(r)
+                    and (chain is None or r["chain"] == chain)):
+                counts[r["v_gene"]] = counts.get(r["v_gene"], 0) + float(r["read_count"] or 0)
+        total = sum(counts.values())
+        return {g: c / total for g, c in counts.items()} if total else {}
+'''
 
-def load_mutated_verify(td, info_source=OLD_LINE_COUNT_INFO, tag="line_count"):
-    """Load verify_batch with a reverted AIRR helper (default: line-count-only)."""
-    model = pathlib.Path(td) / "model"
+
+def load_verify_source(td, src, tag):
+    model = pathlib.Path(td) / f"model_{tag}"
     (model / "scripts").mkdir(parents=True)
     for dep in ("standardize_clonotypes.py", "repertoire_sets.py",
                 "sample_metrics.py", "check_tsv_integrity.py"):
         (model / "scripts" / dep).symlink_to(SCRIPTS / dep)
-    src = (SCRIPTS / "verify_batch.py").read_text()
-    start = src.index("def _trust4_airr_info(sample_dir, barcode):")
-    end = src.index("\n\ndef _trust4_airr_header_only(")
-    mutated = src[:start] + info_source.rstrip("\n") + src[end:]
     path = model / "scripts" / "verify_batch.py"
-    path.write_text(mutated)
+    path.write_text(src)
     spec = importlib.util.spec_from_file_location(f"verify_batch_mutated_{tag}", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def load_mutated_verify(td, info_source=OLD_LINE_COUNT_INFO, tag="line_count"):
+    """Load verify_batch with a reverted AIRR helper (default: line-count-only)."""
+    src = (SCRIPTS / "verify_batch.py").read_text()
+    start = src.index("def _trust4_airr_info(sample_dir, barcode):")
+    end = src.index("\n\ndef _trust4_airr_header_only(")
+    mutated = src[:start] + info_source.rstrip("\n") + src[end:]
+    return load_verify_source(td, mutated, tag)
 
 
 def main():
@@ -479,6 +525,152 @@ def main():
                       and nul_reason in data[0].get("conservation_detail", ""), True)
                 check(f"{label}: JSON row fails", data[0].get("pass"), False)
 
+    # End-to-end: production standardize_clonotypes.py must reject
+    # consensus_count NUL (binary/NUL anywhere in input) with exit 2, structured
+    # stderr and no unified output, for empty and populated natives.
+    for natives_label, cdr3, report in (("empty natives", b"", b""),
+                                        ("populated natives", CDR3_HEADER, REPORT_HEADER)):
+        label = f"standardize consensus_count NUL ({natives_label})"
+        with tempfile.TemporaryDirectory() as td:
+            d = build(td, airr=TRUST4_TEMPLATE + airr_row(consensus_count="5\x00"),
+                      cdr3=cdr3, report=report)
+            unified = d / f"{BARCODE}.unified.tsv"
+            unified.unlink()
+            proc = run_standardize(d)
+            check(f"{label}: exit 2", proc.returncode, 2)
+            check(f"{label}: structured binary/NUL stderr",
+                  "binary/NUL content" in proc.stderr, True)
+            check(f"{label}: no traceback", "Traceback" not in proc.stderr, True)
+            check(f"{label}: unified not emitted", unified.exists(), False)
+
+    # End-to-end: a legacy/production-shaped unified row derived from a
+    # consensus_count NUL AIRR (read_count="5\x00") must produce a structured
+    # failing JSON report, not a ValueError traceback, for both native states.
+    for natives_label, cdr3, report in (("empty natives", b"", b""),
+                                        ("populated natives", CDR3_HEADER, REPORT_HEADER)):
+        label = f"verify_batch consensus_count NUL ({natives_label})"
+        with tempfile.TemporaryDirectory() as td:
+            d = build(td, airr=TRUST4_TEMPLATE + airr_row(consensus_count="5"),
+                      cdr3=cdr3, report=report)
+            proc_std = run_standardize(d)
+            check(f"{label}: valid AIRR standardizes", proc_std.returncode, 0)
+            unified = d / f"{BARCODE}.unified.tsv"
+            rewrite_unified_fields(unified, read_count="5\x00", clone_count="5\x00",
+                                   clone_fraction="")
+            (d / f"{BARCODE}.trust4_airr.tsv").write_bytes(
+                TRUST4_TEMPLATE + airr_row(consensus_count="5\x00"))
+            out_json = pathlib.Path(td) / "report.json"
+            proc = subprocess.run(
+                [sys.executable, "-I", str(SCRIPTS / "verify_batch.py"),
+                 "--results", str(pathlib.Path(td) / "results"),
+                 "--json", str(out_json)],
+                capture_output=True, text=True)
+            check(f"{label}: CLI exit 1", proc.returncode, 1)
+            check(f"{label}: no traceback",
+                  "Traceback" not in proc.stderr and "Traceback" not in proc.stdout, True)
+            data = json.loads(out_json.read_text()) if out_json.exists() else []
+            check(f"{label}: JSON emitted", len(data), 1)
+            if data:
+                row_report = data[0]
+                check(f"{label}: JSON pass false", row_report.get("pass"), False)
+                check(f"{label}: JSON missing NUL reason",
+                      any(nul_reason in m for m in row_report.get("missing", [])), True)
+                check(f"{label}: JSON conservation fails",
+                      row_report.get("conservation_ok") is False
+                      and nul_reason in row_report.get("conservation_detail", ""), True)
+                check(f"{label}: JSON consistency records malformed count",
+                      any("non-numeric read_count" in p
+                          for p in row_report.get("consistency_problems", [])), True)
+
+    # Direct malformed unified read_count / clone_fraction fields: no crash,
+    # structured consistency entries, conservation still evaluated, CLI JSON.
+    malformed_unified_cases = (
+        ("NUL read_count", "5\x00", "5\x00", "", "non-numeric read_count"),
+        ("text read_count", "abc", "abc", "", "non-numeric read_count"),
+        ("NaN read_count", "nan", "nan", "", "non-finite read_count"),
+        ("Inf read_count", "inf", "inf", "", "non-finite read_count"),
+        ("negative read_count", "-5", "-5", "", "negative read_count"),
+        ("malformed clone_fraction", "5", "5", "bad", "non-numeric clone_fraction"),
+        ("non-finite clone_fraction", "5", "5", "nan", "non-finite clone_fraction"),
+    )
+    for label, rc_value, cc_value, frac_value, expected_problem in malformed_unified_cases:
+        with tempfile.TemporaryDirectory() as td:
+            d = build(td, airr=TRUST4_TEMPLATE + airr_row(consensus_count="5"),
+                      cdr3=CDR3_HEADER, report=REPORT_HEADER)
+            proc_std = run_standardize(d)
+            check(f"malformed unified ({label}): standardizer baseline ok",
+                  proc_std.returncode, 0)
+            unified = d / f"{BARCODE}.unified.tsv"
+            rewrite_unified_fields(unified, read_count=rc_value,
+                                   clone_count=cc_value,
+                                   clone_fraction=frac_value)
+            try:
+                report_row = vb.verify_sample(str(d))
+                vs_exc = None
+            except Exception as exc:
+                report_row = {}
+                vs_exc = f"{type(exc).__name__}: {exc}"
+            check(f"malformed unified ({label}): verify_sample no exception",
+                  vs_exc, None)
+            check(f"malformed unified ({label}): structured consistency problem",
+                  any(expected_problem in p
+                      for p in report_row.get("consistency_problems", [])), True)
+            check(f"malformed unified ({label}): verify_sample fails",
+                  report_row.get("pass"), False)
+            check(f"malformed unified ({label}): conservation check preserved",
+                  report_row.get("conservation_ok") is False
+                  and "expected" in report_row.get("conservation_detail", ""), True)
+            out_json = pathlib.Path(td) / "report.json"
+            proc = subprocess.run(
+                [sys.executable, "-I", str(SCRIPTS / "verify_batch.py"),
+                 "--results", str(pathlib.Path(td) / "results"),
+                 "--json", str(out_json)],
+                capture_output=True, text=True)
+            check(f"malformed unified ({label}): CLI exit 1", proc.returncode, 1)
+            check(f"malformed unified ({label}): CLI no traceback",
+                  "Traceback" not in proc.stderr and "Traceback" not in proc.stdout, True)
+            data = json.loads(out_json.read_text()) if out_json.exists() else []
+            check(f"malformed unified ({label}): JSON emitted", len(data), 1)
+            if data:
+                check(f"malformed unified ({label}): JSON pass false",
+                      data[0].get("pass"), False)
+                check(f"malformed unified ({label}): JSON consistency reason",
+                      any(expected_problem in p
+                          for p in data[0].get("consistency_problems", [])), True)
+                check(f"malformed unified ({label}): JSON conservation failed",
+                      data[0].get("conservation_ok") is False, True)
+
+    # Round-3 mutation: restoring the unguarded float() in cross_tool.usage
+    # crashes verify_sample on malformed unified read_count; the fixed path
+    # returns a structured failing report.
+    with tempfile.TemporaryDirectory() as td:
+        src = (SCRIPTS / "verify_batch.py").read_text()
+        start = src.index("    def usage(tool, chain=None):")
+        end = src.index("\n\n    def fractions_by_aa(", start)
+        mutated = src[:start] + OLD_USAGE.rstrip("\n") + src[end:]
+        mut = load_verify_source(td, mutated, "float_crash")
+        with tempfile.TemporaryDirectory() as sd:
+            d = build(sd, airr=TRUST4_TEMPLATE + airr_row(consensus_count="5"),
+                      cdr3=CDR3_HEADER, report=REPORT_HEADER)
+            std_proc = run_standardize(d)
+            check("mutation float setup: standardize ok", std_proc.returncode, 0)
+            rewrite_unified_fields(d / f"{BARCODE}.unified.tsv",
+                                   read_count="5\x00", clone_count="5\x00",
+                                   clone_fraction="")
+            try:
+                mut.verify_sample(str(d))
+                mut_raised = None
+            except ValueError as exc:
+                mut_raised = type(exc).__name__
+            check("mutation caught: restored float() crashes verify_sample",
+                  mut_raised, "ValueError")
+            fixed_row = vb.verify_sample(str(d))
+            check("mutation: fixed verify_sample returns failing report",
+                  fixed_row.get("pass"), False)
+            check("mutation: fixed verify_sample reports malformed count",
+                  any("non-numeric read_count" in p
+                      for p in fixed_row.get("consistency_problems", [])), True)
+
     # Mutation self-test: restoring the old AIRR-line-only loophole would let
     # the populated-native sample pass completeness; the new checks catch it.
     with tempfile.TemporaryDirectory() as td:
@@ -536,8 +728,9 @@ def main():
                   any("invalid utf-8" in m
                       for m in vb.check_completeness(str(d), BARCODE)), True)
 
-    # Round-2 mutation: restoring the old header-only NUL scan accepts a NUL in
-    # a populated AIRR body field end-to-end; the chunked whole-file scan fails.
+    # Round-2 mutation: restoring the old header-only NUL scan leaves
+    # completeness green for a populated-body NUL; the chunked whole-file scan
+    # flags it in completeness, and conservation's strict parser also fails it.
     with tempfile.TemporaryDirectory() as td:
         mut = load_mutated_verify(td, HEADER_ONLY_NUL_INFO, "header_only_nul")
         row = airr_row(sequence="AC\x00GT", junction="", junction_aa="")
@@ -549,8 +742,11 @@ def main():
                   (mut_info["status"], mut_info["problem"]), ("populated", None))
             check("mutation: header-scan helper accepts body NUL completeness",
                   mut.check_completeness(str(d), BARCODE), [])
-            check("mutation: header-scan helper lets body NUL sample pass",
-                  mut.verify_sample(str(d)).get("pass"), True)
+            mut_report = mut.verify_sample(str(d))
+            check("mutation: header-scan helper leaves completeness missing empty",
+                  mut_report.get("missing"), [])
+            check("mutation: strict parser still fails body NUL conservation",
+                  mut_report.get("pass"), False)
             fixed_info = vb._trust4_airr_info(str(d), BARCODE)
             check("mutation: fixed helper reports body NUL",
                   (fixed_info["status"], fixed_info["problem"]),
