@@ -38,10 +38,10 @@ technical quality.
 | column | definition |
 |---|---|
 | `sample_id` | Sample key from the manifest (`sample` column; TCGA UUID or synthetic fixture ID). It matches the per-sample output directory name. |
-| `barcode_28` | Full 28-character sample barcode from the manifest; prefix of the per-sample output files and the sample-level join key. |
+| `barcode_28` | Full sample barcode from the manifest (28 characters for TCGA rows; synthetic fixture IDs are longer); prefix of the per-sample output files and the sample-level join key. |
 | `cancer_type` | Manifest cohort/cancer label; also the `results/{cancer_type}/...` path component. |
-| `sample_type` | Two-digit barcode field 4 code: `01` primary, `02` recurrent, `03` blood-derived normal, `06` metastatic, `11` solid normal (see `manifests/sample_type_distribution.txt`). |
-| `read_length` | Read length recorded by the `mixcr` rule in `{barcode_28}.mixcr.readinfo.tsv`; empty if the readinfo file is missing or malformed. |
+| `sample_type` | Two-digit barcode field 4 sample-type code: `01` primary solid tumor, `02` recurrent solid tumor, `03` primary blood-derived cancer (peripheral blood — a **tumor** code, not normal), `05` additional new primary, `06` metastatic, `11` solid tissue normal. Normal codes are `10`-`16` (`10` blood-derived normal, `11` solid tissue normal). The authoritative GDC table is mirrored in `docs/tcga_sample_type_codes.tsv`; `manifests/sample_type_distribution.txt` summarizes the cohort composition. |
+| `read_length` | Read length recorded by the `mixcr` rule in `{barcode_28}.mixcr.readinfo.tsv`; empty if the readinfo file is missing or malformed (including undecodable bytes) — a malformed readinfo never aborts the cohort QC. |
 | `read_layout` | `paired-end` or `single-end` from the same readinfo file; empty when unknown. An unknown layout makes `trust4_cdr3_frac` empty rather than using a wrong denominator. |
 | `mixcr_count_unit` | Unit of the MiXCR read-count columns: `read_pair` for paired-end (and the unknown-layout fallback), `read` for single-end. Matches the unified table's `count_unit`. |
 | `trust4_count_unit` | Always `read`: TRUST4 `consensus_count` counts reads. Compare tools with fractions, never by summing raw read counts. |
@@ -101,9 +101,9 @@ suffix block, defined above where applicable:
   is unknown.
 
 A completed two-tool sample therefore has 86 columns: the identity/provenance
-fields in the table above, the MiXCR-specific library fields (`total_reads`,
-`mixcr_aligned_reads`/`mixcr_aligned_frac`), and the two per-tool suffix
-blocks. `*_raw` columns count rows; zero/invalid read counts are treated as 0
+fields in the table above, the library-size fields (`total_reads`,
+`mixcr_aligned_reads`/`mixcr_aligned_frac`, `bam_size_gb`), and the two
+per-tool suffix blocks. `*_raw` columns count rows; zero/invalid read counts are treated as 0
 (see the invalid-read-counts note below).
 
 ### Other QC / covariates

@@ -42,3 +42,5 @@ jobs:
           python3 -I test/rule_shells_selftest.py
           python3 -I test/pins_metadata_selftest.py
           python3 -I test/python_mutations_selftest.py
+          python3 -I test/sample_type_codes_selftest.py
+          python3 -I test/cutover_cluster_backend_selftest.py

@@ -763,6 +763,20 @@ def check_setup_shells():
         r, _ = run_setup_rule(wd, bindir, "verify_trust4")
         check("setup verify_trust4 rejects non-usage failure", r.returncode != 0, True)
 
+        # A present-but-failing samtools (prints a plausible version, then
+        # exits non-zero) must also fail closed; a regression adding
+        # `|| true` after `samtools --version` would otherwise mask it.
+        broken_sam = bindir / "samtools"
+        broken_sam.write_text(
+            "#!/bin/sh\n"
+            "echo 'samtools 1.25 (stub)'\n"
+            "echo 'samtools: internal failure' >&2\n"
+            "exit 1\n")
+        broken_sam.chmod(0o755)
+        r, _ = run_setup_rule(wd, bindir, "verify_samtools")
+        check("setup verify_samtools rejects present-but-failing samtools",
+              r.returncode != 0, True)
+
     for tool, rule in (("mixcr", "verify_mixcr"),
                        ("samtools", "verify_samtools"),
                        ("run-trust4", "verify_trust4")):
@@ -797,6 +811,21 @@ def check_setup_mutation():
             shell_transform=lambda _shell: legacy)
         r = H.run_shell(wd, rendered.shell, setup_env(bindir))
         check("mutation caught: legacy setup trust4 probe false-greens on missing tool",
+              r.returncode, 0)
+
+    # A `|| true` regression after `samtools --version` would let a
+    # present-but-failing samtools false-green (the guard above fails it).
+    legacy_samtools = "samtools --version > {output[0]} 2>&1 || true; test -s {output[0]}"
+    with tempfile.TemporaryDirectory() as td:
+        wd, bindir = setup_case(td)
+        broken_sam = bindir / "samtools"
+        broken_sam.write_text("#!/bin/sh\necho 'samtools 1.25 (stub)'\nexit 1\n")
+        broken_sam.chmod(0o755)
+        rendered = H.render_rule(
+            "setup.oxoflow", "verify_samtools", row={"sample": "setup"},
+            shell_transform=lambda _shell: legacy_samtools)
+        r = H.run_shell(wd, rendered.shell, setup_env(bindir))
+        check("mutation caught: `|| true` samtools probe false-greens on failing tool",
               r.returncode, 0)
 
 

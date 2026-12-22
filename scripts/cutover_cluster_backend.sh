@@ -51,7 +51,16 @@ echo "cutover mode=$MODE shards=$SHARDS"
 
 for n in ${SHARDS//,/ }; do
   DIR=$BASE/shards/shard$n
-  node_name=${NODES_ARR[$((n - 1))]:-node$n}
+  # Fail closed: NODES must name every requested shard. There is no default
+  # node name — a silent `node$n` fallback would write profiles targeting
+  # nodes that do not exist.
+  idx=$((n - 1))
+  if [ "$idx" -ge "${#NODES_ARR[@]}" ]; then
+    echo "ERROR: NODES has ${#NODES_ARR[@]} name(s) but shard $n was requested." >&2
+    echo "  No default node name; export NODES with one name per shard, e.g. NODES=\"n1 n2 n3 n4\" (or restrict --shards)." >&2
+    exit 1
+  fi
+  node_name=${NODES_ARR[$idx]}
   echo
   echo "=== shard$n ($DIR) ==="
   [ -d "$DIR" ] || { echo "  MISSING shard directory — skipped"; continue; }

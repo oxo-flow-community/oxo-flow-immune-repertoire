@@ -12,7 +12,9 @@ the vulnerable behavior and confirms the regression test/invariant would fail:
      CDR3aa and biases Jaccard;
   4. verify_batch: restoring the old sentinel rule labels legacy as current;
   5. sample_metrics: restoring direct table writes lets a partial failure
-     replace the target.
+     replace the target;
+  6. sample_metrics: restoring the narrow read_info except tuple lets an
+     invalid-UTF-8 readinfo abort the whole cohort QC.
 
 Run: python3 -I test/python_mutations_selftest.py
 """
@@ -236,12 +238,44 @@ def mutation_atomic_write():
           m_text != "OLD\n" and m_text.startswith("a\tb\n"), True)
 
 
+def mutation_read_info():
+    """Reverting the fail-safe readinfo handling must be caught: an invalid
+    UTF-8 readinfo would abort the whole cohort QC with UnicodeDecodeError
+    instead of yielding empty read_length/read_layout (review r2, 2026-12-23)."""
+    src = (ROOT / "scripts/sample_metrics.py").read_text()
+    new = "except (OSError, StopIteration, IndexError, UnicodeDecodeError, csv.Error):"
+    old = "except (OSError, StopIteration, IndexError):"
+    check("mutation: read_info fail-safe tuple present", src.count(new), 1)
+    mutated = src.replace(new, old)
+    fixed = load_module(ROOT / "scripts/sample_metrics.py", "sm_fixed_readinfo")
+    with tempfile.TemporaryDirectory() as td:
+        bad = pathlib.Path(td) / "x.mixcr.readinfo.tsv"
+        bad.write_bytes(b"\xff\xfe not utf-8 \x80\x81\n")
+        try:
+            fixed.read_info(td, "x")
+            fixed_raises = False
+        except UnicodeDecodeError:
+            fixed_raises = True
+        path = pathlib.Path(td) / "sample_metrics_mutated.py"
+        path.write_text(mutated)
+        mod = load_module(path, "sm_mut_readinfo")
+        try:
+            mod.read_info(td, "x")
+            mut_raises = False
+        except UnicodeDecodeError:
+            mut_raises = True
+    check("mutation: fixed read_info survives invalid UTF-8", fixed_raises, False)
+    check("mutation caught: reverted read_info raises on invalid UTF-8",
+          mut_raises, True)
+
+
 def main():
     mutation_sample_metrics()
     mutation_merge_zero_row()
     mutation_verify_top100()
     mutation_verify_provenance()
     mutation_atomic_write()
+    mutation_read_info()
     total = PASSES + FAILURES
     print(f"{PASSES}/{total} cases pass")
     return 1 if FAILURES else 0

@@ -180,12 +180,15 @@ both workflow shapes.
 ### 5. Bootstrap and verify the environment
 
 `setup.oxoflow` provisions the pixi environment from `pixi.toml` +
-`pixi.lock` and verifies the three tools. Each verification rule runs under
-`set -euo pipefail` with an explicit `command -v` check and requires non-empty
-output, so a missing or broken tool makes the rule (and the setup run) exit
-non-zero instead of logging "command not found" as a success. `verify_mixcr`
-runs both `mixcr -v` and `mixcr --help` (which validates the licence), and
-`verify_summary` refuses to aggregate missing or empty probe files:
+`pixi.lock` and verifies the three tools. The three tool-probe rules
+(`verify_mixcr`, `verify_samtools`, `verify_trust4`) each run under
+`set -euo pipefail` with an explicit `command -v` check and require
+non-empty output, so a missing or broken tool makes the rule (and the setup
+run) exit non-zero instead of logging "command not found" as a success.
+`verify_mixcr` runs both `mixcr -v` and `mixcr --help` (which validates the
+licence). `verify_summary` runs no `command -v` check of its own — it
+aggregates the already-validated probe files and refuses to aggregate
+missing or empty ones:
 
 ```bash
 oxo-flow validate setup.oxoflow
@@ -233,7 +236,8 @@ Checklist for a local `main.oxoflow` run:
 2. **Create the manifest**: copy `test/fixtures/metadata.tsv` or
    `manifests/metadata.tsv` and fill the columns described in
    [Input manifests](#input-manifests). Each sample needs a unique `sample`
-   ID, a 28-character barcode (`barcode_28`), derived `barcode_15` and
+   ID, the sample barcode (`barcode_28`; 28 characters for TCGA rows — the
+   bundled fixture uses a longer synthetic prefix), derived `barcode_15` and
    `barcode_12`, a `cancer_type`, and `bam_genomic`.
 3. **Point the workflow at it**: in `main.oxoflow`, set `metadata_file` to
    your manifest and update the inline `[[sample_groups]]` sample list to the
@@ -274,9 +278,9 @@ into rule shells and output paths through `{meta.<column>}` placeholders.
 | Column | Required | Meaning / use |
 |---|---|---|
 | `sample` | yes | Unique sample identifier; must match the sample listed in the group definition. Used in `{sample}` output paths and log names. Avoid path separators and `..`. |
-| `barcode_28` | yes | Full 28-character barcode; prefix for per-sample output filenames. |
-| `barcode_15` | yes | 15-character barcode; recorded in the unified table. |
-| `barcode_12` | yes | 12-character barcode (sample barcode); directory component under `results/{cancer_type}/`. |
+| `barcode_28` | yes | Full sample barcode; prefix for per-sample output filenames. 28 characters for TCGA rows (7 dash-separated fields); synthetic fixture IDs are longer. |
+| `barcode_15` | yes | Participant-to-sample barcode (first 4 fields, including the vial letter appended to the sample code); 16 characters in the shipped TCGA manifests. The column name reflects the 15-character four-field barcode without the vial letter. Recorded in the unified table. |
+| `barcode_12` | yes | Participant barcode (first 3 fields; 12 characters for TCGA rows); directory component under `results/{cancer_type}/`. |
 | `cancer_type` | yes | Cancer/cohort label; directory component under `results/` (for example `COAD`, `TEST`). |
 | `bam_genomic` | yes | Path to the genomic BAM passed to MiXCR, TRUST4 and samtools. |
 | `disk` | no | Source-disk label retained from the TCGA workflow; not used for computation. |
@@ -292,7 +296,12 @@ sample	barcode_28	barcode_15	barcode_12	cancer_type	disk	bam_genomic	bam_chimeri
 ```
 
 Production example header in `manifests/metadata.tsv` uses the same columns;
-`manifests/test_samples_metadata.tsv` is an additional example set.
+`manifests/test_samples_metadata.tsv` is an additional example set. Lengths
+follow the prefix: TCGA rows in `manifests/metadata.tsv` have
+28/16/12-character `barcode_28`/`barcode_15`/`barcode_12` values (e.g.
+`TCGA-AA-3696-01A`), while the bundled fixture row is 31/19/15 characters
+because the synthetic `FIXTURE` prefix replaces the 4-character `TCGA`
+project code.
 
 ### `groups.tsv` and `[[sample_groups]]`
 
@@ -494,6 +503,15 @@ CI runs that gate plus every self-test under `test/` on oxo-flow v0.36.1
   `test/mixcr_mem_override_selftest.sh` skips cleanly when no MiXCR launcher is
   installed (for example on CI); on the cluster it also requires the env file
   from step 3 to export `MAX_MEMORY_OVERRIDE=12000`.
+- `test/sample_type_codes_selftest.py` — consistency guard pinning every TCGA
+  sample-type label in `docs/metrics_reference.md` and
+  `manifests/sample_type_distribution.txt` (and the canonical mirror
+  `docs/tcga_sample_type_codes.tsv`) to the GDC sample type code table, with
+  mutation checks that re-introduced legacy mislabels fail.
+- `test/cutover_cluster_backend_selftest.py` — `cutover_cluster_backend.sh`
+  fails closed when `NODES` names fewer nodes than requested shards, and
+  writes the correct `--nodelist` per shard otherwise (isolated temp tree,
+  stub `oxo-flow`/`md5sum`).
 
 Run an individual test with `python3 -I test/<name>.py` (or
 `bash test/<name>.sh`). The local tests use isolated fixture/stub data; they

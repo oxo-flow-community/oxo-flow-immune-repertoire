@@ -174,6 +174,23 @@ def helper_cases():
             failures = check(failures, f"read_info layout {layout!r}",
                              sm.read_info(td, "y"), (content.split("\t")[1], layout))
         failures = check(failures, "read_info missing file", sm.read_info(td, "z"), ("", ""))
+        with open(os.path.join(td, "bad.mixcr.readinfo.tsv"), "wb") as f:
+            f.write(b"\xff\xfe not utf-8 \x80\x81\n")
+        failures = check(failures, "read_info invalid UTF-8 is fail-safe",
+                         sm.read_info(td, "bad"), ("", ""))
+        with open(os.path.join(td, "nul.mixcr.readinfo.tsv"), "wb") as f:
+            f.write(b"u\t75\tpaired-\x00end\t163\n")
+        try:
+            got_nul = sm.read_info(td, "nul")
+        except Exception as exc:  # noqa: BLE001 - the guard must keep this unreachable
+            got_nul = ("raised", repr(exc))
+        # Version-tolerant: csv raises on NUL through Python 3.11 (-> empty
+        # values) and parses it from 3.12 (-> recorded length, unknown layout).
+        # Either way it must not propagate and the layout must stay empty.
+        nul_ok = (isinstance(got_nul, tuple) and len(got_nul) == 2
+                  and got_nul[1] == "" and got_nul[0] in ("75", ""))
+        failures = check(failures, "read_info NUL byte readinfo fail-safe",
+                         nul_ok, True)
 
     # rarefaction exercised both ways: below depth (no-op) vs above depth.
     rarefy_rows = [
@@ -309,12 +326,68 @@ def cli_numeric_case():
     return failures
 
 
+def cli_malformed_readinfo_case():
+    """End-to-end: a malformed/undecodable readinfo must not abort cohort QC.
+
+    docs/metrics_reference.md promises empty read_length/read_layout for a
+    malformed readinfo. Before 2026-12-23 an invalid-UTF-8 readinfo crashed
+    the whole QC run with an uncaught UnicodeDecodeError (review r2 finding).
+    """
+    failures = 0
+    columns = ["barcode_28", "barcode_15", "barcode_12", "cancer_type", "tool",
+               "chain", "cdr3_nt", "cdr3_aa", "v_gene", "j_gene", "c_gene",
+               "read_count", "clone_fraction", "clone_count", "count_unit"]
+    barcode = "TCGA-AA-0002-01A-01R-1022-07"
+    uuid = "22222222-2222-3333-4444-555555555555"
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        d = root / "res" / "COAD" / "TCGA-AA-0002" / uuid
+        d.mkdir(parents=True)
+        with open(d / f"{barcode}.unified.tsv", "w", newline="") as f:
+            w = csv.writer(f, delimiter="\t", lineterminator="\n")
+            w.writerow(columns)
+            w.writerow([barcode, "-".join(barcode.split("-")[:4]),
+                        "-".join(barcode.split("-")[:3]), "COAD", "mixcr", "TRB",
+                        INTACT_NT, "CARDW", "TRBV28", "TRBJ2-7", "TRBC2",
+                        "10", "", "10", "read_pair"])
+        (d / f"{barcode}.mixcr.readinfo.tsv").write_bytes(
+            b"\xff\xfe not utf-8 \x80\x81 truncated\n")
+        (d / f"{barcode}.mixcr.done").write_text(
+            "mixcr-v2 genomic-only threads=4 xmx=40g 2026-12-19T00:00:00+00:00\n")
+        (d / f"{barcode}.mixcr.align.report.txt").write_text(
+            "Total sequencing reads: 100\nSuccessfully aligned reads: 10 (10%)\n")
+        manifest = root / "manifest.tsv"
+        manifest.write_text(
+            "sample\tbarcode_28\tcancer_type\thas_chimeric\n"
+            f"{uuid}\t{barcode}\tCOAD\t0\n")
+        out = root / "metrics.tsv"
+        r = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "scripts" / "sample_metrics.py"),
+             "--results-root", str(root / "res"), "--manifest", str(manifest),
+             "--output", str(out)], capture_output=True, text=True)
+        failures = check(failures, "CLI malformed readinfo does not abort cohort QC",
+                         r.returncode, 0)
+        if r.returncode != 0:
+            print(r.stdout + r.stderr)
+            return failures
+        with open(out, newline="") as f:
+            got = next(csv.DictReader(f, delimiter="\t"))
+        failures = check(failures, "CLI malformed readinfo read_length empty",
+                         got.get("read_length"), "")
+        failures = check(failures, "CLI malformed readinfo read_layout empty",
+                         got.get("read_layout"), "")
+        failures = check(failures, "CLI malformed readinfo keeps metrics",
+                         got.get("mixcr_cdr3_reads"), "10")
+    return failures
+
+
 def main():
     failures = 0
     for name, sample_row, expected in CASES:
         failures = check(failures, name, sm.is_productive(sample_row), expected)
     failures += helper_cases()
     failures += cli_numeric_case()
+    failures += cli_malformed_readinfo_case()
     total = TOTAL
     print(f"{total - failures}/{total} cases pass")
     return 1 if failures else 0
