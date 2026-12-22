@@ -1,31 +1,50 @@
 # Sample-type composition of manifests/all_samples.tsv
 # Derived independently 2026-11-14 (subagent re-derivation, barcode_28 field 4 vial codes).
-# AGENTS.md TCGA barcode reference: field 4 = sample type + vial letter.
+# TCGA barcode structure: field 4 = two-digit sample type + vial letter.
+# Corrected 2026-12-23: every sample-type label now follows the GDC sample
+# type code table (canonical repo copy: docs/tcga_sample_type_codes.tsv,
+# checked by test/sample_type_codes_selftest.py). The earlier version
+# mislabelled code 03 as "blood-derived normal" — code 03 is Primary Blood
+# Derived Cancer - Peripheral Blood, a TUMOR code — and several other codes
+# disagreed with GDC. Counts are unchanged; only labels were corrected.
 
 sample-type composition:
 - 9594  01x  primary solid tumor
 - 714   11x  solid tissue normal
 - 392   06x  metastatic
 - 184   01B
-- 136   03x  blood-derived normal (peripheral blood)
+- 136   03x  primary blood-derived cancer - peripheral blood (TUMOR, not normal)
 - 41    02x  recurrent solid tumor
 - 17    11B
-- 14    03B
-- 11    05x  additional metastatic
+- 14    03B  (primary blood-derived cancer - peripheral blood, vial B)
+- 11    05x  additional - new primary
 - 10    01C
 - plus rarer vials
 
 ## Analysis note (Phase 6)
 Do NOT assume tumor/normal-only. Decide inclusion policy for metastatic
-(06x, 05x) and recurrent (02x) samples.
+(06x), additional-new-primary (05x) and recurrent (02x) samples.
+GDC code ranges: tumor codes 01-09 (+ 40), normal codes 10-16, control
+samples 20-29 (the 10-19 / 20-29 bands are reserved ranges; only the
+codes in docs/tcga_sample_type_codes.tsv are defined). In this cohort
+the only normal code present is 11 (solid tissue normal). Code 03 is a
+blood-derived TUMOR: the 03x rows must never be counted as normals in
+tumor/normal filtering.
 
 ## TCGA sample type code table (field 4, two digits before vial letter)
-01 primary tumor | 02 recurrent | 03 blood-derived normal | 04 blood-derived
-cancer | 05 additional metastatic | 06 metastatic | 07 additional primary |
-08 blood-derived cancer (bone marrow) | 09 bone marrow normal | 10 cell
-line | 11 solid tissue normal | 12 buccal normal | 13 EBV-immortalized
-normal | 14 bone marrow acquired normal | 20 control cell line | 40
-recurrent blood | 50 cell line | 60 xenograft | 61 xenograft derivative |
-71 non-neoplastic control | 99 unknown
+01 Primary Solid Tumor | 02 Recurrent Solid Tumor | 03 Primary Blood
+Derived Cancer - Peripheral Blood | 04 Recurrent Blood Derived Cancer -
+Bone Marrow | 05 Additional - New Primary | 06 Metastatic | 07 Additional
+Metastatic | 08 Human Tumor Original Cells | 09 Primary Blood Derived
+Cancer - Bone Marrow | 10 Blood Derived Normal | 11 Solid Tissue Normal |
+12 Buccal Cell Normal | 13 EBV Immortalized Normal | 14 Bone Marrow
+Normal | 15 sample type 15 | 16 sample type 16 | 20 Control Analyte | 40
+Recurrent Blood Derived Cancer - Peripheral Blood | 50 Cell Lines | 60
+Primary Xenograft Tissue | 61 Cell Line Derived Xenograft Tissue | 99
+sample type 99
 
-Source: https://docs.gdc.cancer.gov/Encyclopedia/pages/TCGA_Barcode/
+Sources:
+- https://gdc.cancer.gov/resources-tcga-users/tcga-code-tables/sample-type-codes
+  (sample type codes; fetched 2026-12-23)
+- https://docs.gdc.cancer.gov/Encyclopedia/pages/TCGA_Barcode/
+  (barcode structure)

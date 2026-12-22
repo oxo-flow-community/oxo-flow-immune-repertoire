@@ -384,7 +384,12 @@ def write_table_atomic(path, rows):
 
 
 def read_info(sample_dir, barcode):
-    """read_length / read_layout written by the mixcr rule (review H2)."""
+    """read_length / read_layout written by the mixcr rule (review H2).
+
+    Fail-safe as documented in docs/metrics_reference.md: a missing,
+    truncated, malformed or undecodable readinfo yields empty values instead
+    of aborting the cohort QC (UnicodeDecodeError / csv.Error included).
+    """
     path = os.path.join(sample_dir, f"{barcode}.mixcr.readinfo.tsv")
     try:
         with open(path, newline="") as f:
@@ -393,7 +398,7 @@ def read_info(sample_dir, barcode):
         if layout not in ("paired-end", "single-end"):
             layout = ""
         return row[1], layout
-    except (OSError, StopIteration, IndexError):
+    except (OSError, StopIteration, IndexError, UnicodeDecodeError, csv.Error):
         return "", ""
 
 
