@@ -124,8 +124,9 @@ def cdr3_fraction(reads, total_reads, layout):
 def bam_size_gb(row):
     """file_size_bytes from the manifest, else stat the BAM itself.
 
-    The shard metadata.tsv intentionally omits file_size_bytes; it does carry
-    the BAM path. A stat over the local/NFS mount is one syscall per sample.
+    All shipped manifests include file_size_bytes. When the column is absent,
+    blank or non-numeric, fall back to a stat of bam_genomic (the manifest
+    carries that path); that is one syscall per sample on the local/NFS mount.
     """
     raw = row.get("file_size_bytes")
     if raw is not None and str(raw).strip().upper() not in ("", "NA"):

@@ -1,10 +1,9 @@
-# AGENTS.md — public contributor and agent context
+# AGENTS.md — contributor and automation notes
 
-This is the **public companion** to the project's internal operations manual.
-It contains only the context that the code and public docs cite: storage
-rules, schema invariants, the cluster shape, QC thresholds and troubleshooting.
-Site-specific hosts, paths, accounts and incident logs are deliberately
-excluded.
+This file records the invariants that the workflow code and public docs rely
+on: storage rules, schema invariants, the optional cluster shape, QC
+thresholds and troubleshooting. Site-specific hosts, paths, accounts and
+incident logs are deliberately excluded.
 
 ## 1. Project shape
 
@@ -105,13 +104,19 @@ BCR results per sample. Always carry `total_reads`, `cdr3_frac`,
 MiXCR 4.x reads `MI_LICENSE` (the key string) or `MI_LICENSE_FILE` (a path),
 not `MIXCR_LICENSE`. Keep it in `~/.config/tcga-mixcr/env` (mode 600) and
 never commit it. `mixcr --help` checks the license; `mixcr -v` does not.
+Also keep `export MAX_MEMORY_OVERRIDE=12000` in the same env file (append
+idempotently with `scripts/set_mixcr_mem_override.sh`; checked by
+`test/mixcr_mem_override_selftest.sh`) so launcher-spawned step JVMs do not
+derive their heap from `MemFree` and collapse under page cache pressure.
 
 ## 10. Troubleshooting
 
 - `-Xmx` must be a **MiXCR argument**. The launcher appends its own
   `-Xmx=min(12 GB, free memory)` when no argument is present, and that later
   JVM option overrides `JAVA_TOOL_OPTIONS`. Use `mixcr -Xmx40g analyze ...`
-  for full-size BAMs.
+  for full-size BAMs. `MAX_MEMORY_OVERRIDE=12000` in the licence env file pins
+  launcher-spawned child step JVMs to the 12 GB ceiling without changing the
+  top-level analyze heap.
 - `verify_batch.py --print-ok-count` is the driver's completion gate; run
   `verify_batch.py` without it to see per-sample failures.
 - A zero-clonotype sample legitimately has empty TRUST4 native outputs plus a
