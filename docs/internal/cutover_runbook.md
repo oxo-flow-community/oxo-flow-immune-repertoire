@@ -3,11 +3,13 @@
 > **STATUS 2026-11-16 06:0x**: cutover EXECUTED for all four shards. The old
 > `supervisor.sh` is stopped; each shard runs `scripts/driver_shard.sh N`
 > (flock, retry loop, output-gap guard) with the sentinel workflow and
-> `profiles/slurm.toml` (`--nodelist=nodeN`, `max_submitted=2`, 8 threads →
+> `profiles/slurm.toml` (`--nodelist=<NODE>`, `max_submitted=2`, 8 threads →
 > 16 CPUs/node). Rule definitions are frozen: editing them invalidates every
 > completed instance and forces a re-run.
 
-> Scope: production Phase 5 (shards 1–4 on <node>–4). Written 2026-11-16 after
+> Replace `<NODE>`, `<NODE1>`-`<NODE4>`, `<NODE_A>`-`<NODE_D>`, `<DATA_ROOT>`, `<login-node>` and `<user>` with your site values.
+>
+> Scope: production shard deployment (shards 1-4 on `<NODE1>`-`<NODE4>`). Written 2026-11-16 after
 > the prototype and tests T1–T4. Every step is reversible; the rollback is at
 > the end.
 
@@ -16,7 +18,7 @@
 - [ ] T1 prototype finished 72/72 rule instances (mixcr + trust4 + standardize)
       with the sentinel workflow.
 - [ ] No `FAILED` events in any shard's run directory.
-- [ ] `/data` has ≥ 5 TB free (`df -h /data`), because re-planned rules can
+- [ ] `<DATA_ROOT>` has sufficient free space for duplicated intermediates, because re-planned rules can
       briefly duplicate intermediates.
 - [ ] Cluster load policy check: each node ≤ 20 CPUs for this project.
 
@@ -38,7 +40,7 @@ work already done is recorded in `shards/shardN/.oxo-flow/checkpoint.json`.
 ## 2. Prepare all shards (dry run, then apply)
 
 ```bash
-cd path/to/repo
+cd /path/to/repo
 bash scripts/cutover_cluster_backend.sh            # inspect the report
 bash scripts/cutover_cluster_backend.sh --apply
 ```
@@ -66,7 +68,7 @@ squeue -u <user> -o "%.10i %.28j %.8T %.10M %R"
 scontrol show job <id> | grep -E "NumCPUs|TRES|NodeList"
 
 # each node shows only its own shard's jobs
-NODES="nodeA nodeB nodeC nodeD"; for n in $NODES; do echo "$n: $(squeue -h -w $n | wc -l) jobs"; done
+NODES="<NODE_A> <NODE_B> <NODE_C> <NODE_D>"; for n in $NODES; do echo "$n: $(squeue -h -w $n | wc -l) jobs"; done
 
 # sentinels appear as rules finish
 find shards/shard1/results -name "*.mixcr.done" | wc -l
@@ -83,7 +85,7 @@ no job on a node from another shard.
 ```bash
 pkill -f "driver_shard[.]sh"
 scancel -u <user>                     # cancel driver-submitted rule jobs
-cd path/to/repo/shards
+cd /path/to/repo/shards
 setsid nohup ./supervisor.sh >/dev/null 2>&1 < /dev/null &   # old path
 squeue -u <user> -o "%.10i %j %T %R"   # expect tcga-shardN jobs again
 ```

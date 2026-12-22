@@ -1,10 +1,9 @@
-# AGENTS.md — public contributor and agent context
+# AGENTS.md — contributor and automation notes
 
-This is the **public companion** to the project's internal operations manual.
-It contains only the context that the code and public docs cite: storage
-rules, schema invariants, the cluster shape, QC thresholds and troubleshooting.
-Site-specific hosts, paths, accounts and incident logs are deliberately
-excluded.
+This file records the invariants that the workflow code and public docs rely
+on: storage rules, schema invariants, the optional cluster shape, QC
+thresholds and troubleshooting. Site-specific hosts, paths, accounts and
+incident logs are deliberately excluded.
 
 ## 1. Project shape
 

@@ -1,25 +1,21 @@
 # qc_metrics.oxoflow — cohort-level repertoire QC metrics.
 #
-# Run AFTER the per-sample pipeline has produced unified tables. The aggregator
-# walks every shard's results tree and emits ONE cohort table,
-# qc/sample_metrics.tsv.
+# Run after the per-sample pipeline has produced unified tables. The aggregator
+# walks the configured results tree(s) and emits one cohort table,
+# qc/sample_metrics.tsv (column dictionary: docs/metrics_reference.md).
 #
-# 2026-11-17 fixes from the scientific review:
-#   H4 — the old version only scanned the project-root `results/` (8 test
-#        samples) and the engine's "output exists => complete" rule then made
-#        it skip forever; the output is now written to a temp file and moved
-#        into place, and --force is passed so a re-run always recomputes.
-#   H1/H2/H3/H6/H7/H10 — the script now reads has_chimeric from the shard
-#        metadata, records read length/layout, derives the MiXCR generation
-#        from the sentinel, reports rarefied diversity and TCR/BCR separately,
-#        and carries count units.
+# The output is written to a temp file and moved into place so a failed run
+# never leaves a plausible-looking table, and the script runs with --force.
+# Metrics include chimeric processing status, read length/layout, MiXCR
+# generation, rarefied diversity, separate TCR/BCR summaries and count units.
 #
 # Gates: oxo-flow validate|lint qc_metrics.oxoflow
-# Run:   oxo-flow run qc_metrics.oxoflow -j 1
+# Run:   oxo-flow run qc_metrics.oxoflow -j 1 --rerun
 
 [workflow]
 name = "tcga-mixcr-qc"
 version = "0.2.0"
+min_version = "0.36.1"
 description = "Cohort repertoire QC metrics (library size, immune content, diversity, chain composition)"
 author = "Shixiang Wang (wangshx@csu.edu.cn)"
 
@@ -30,7 +26,7 @@ author = "Shixiang Wang (wangshx@csu.edu.cn)"
 # (results/ with the available fixture/manifests metadata tables). Override
 # both keys for a custom layout, e.g.:
 #   oxo-flow run qc_metrics.oxoflow --rerun \
-#     results_roots=/data/shardA/results manifests=/data/shardA/metadata.tsv
+#     results_roots=/path/to/shardA/results manifests=/path/to/shardA/metadata.tsv
 results_roots = []
 manifests = []
 

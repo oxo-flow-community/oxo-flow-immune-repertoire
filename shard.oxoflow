@@ -1,23 +1,18 @@
-# shard.oxoflow — Phase 4: per-sample immune repertoire profiling.
+# shard.oxoflow — per-sample immune repertoire profiling (production shard shape).
 # Lives at the PROJECT ROOT (oxo-flow resolves relative paths against this file).
 #
-# Per sample (sample domain from [workflow] metadata_file + [[sample_groups]]):
-#   mixcr        : MiXCR rna-seq preset DIRECTLY on the genomic BAM (needs
-#                  MI_LICENSE via shell_prelude); primary alignments only.
-#                  (GDC BAMs lack 0x40/0x80 READ1/READ2 flags, so a FASTQ
-#                  intermediate via `samtools fastq` is NOT viable — MiXCR's
-#                  own BAM reader pairs by QNAME instead. Verified 2026-11-14.)
-#   trust4       : TRUST4 de novo directly on the genomic BAM (independent branch, parallel)
+# Per sample (sample domain from [workflow] metadata_file/sample_groups_file):
+#   mixcr        : MiXCR rna-seq preset directly on the genomic BAM (needs the
+#                  MiXCR license via shell_prelude); primary alignments only.
+#                  GDC BAMs lack 0x40/0x80 READ1/READ2 flags, so a FASTQ
+#                  intermediate is not viable; MiXCR pairs BAM reads by QNAME.
+#   trust4       : TRUST4 de novo directly on the genomic BAM (parallel branch)
 #   standardize  : normalize both tools to the unified clonotype schema
+#   cleanup      : remove per-sample scratch after the unified table is written
 #
-# Long-term artifacts: .clones.tsv / .qc.json / .readinfo.tsv / _cdr3.out /
-# _report.tsv / _airr.tsv / .unified.tsv under
-# results/{cancer}/{barcode_12}/{sample}/. Intermediates (.vdjca/.clna, primary
-# tmp BAMs) live under tmp/ or the results sample dir.
-#
-# Keep this rule behavior in parity with main.oxoflow: production runs
-# shard.oxoflow, while main.oxoflow is the catalogue/example shape. Outputs,
-# stale-output cleanup, ambiguous-chain handling and readinfo are identical.
+# Outputs live under results/{cancer}/{barcode_12}/{sample}/; intermediates
+# live under tmp/. Rule behavior is kept in parity with main.oxoflow; this
+# shape reads per-shard manifests and is intended to run with a Slurm profile.
 #
 # Gates: oxo-flow validate|dry-run|lint shard.oxoflow
 # Run:   oxo-flow run shard.oxoflow -j 2 --provenance
@@ -25,6 +20,7 @@
 [workflow]
 name = "tcga-mixcr"
 version = "0.1.0"
+min_version = "0.36.1"
 description = "TCGA RNA-seq TCR/BCR profiling with MiXCR + TRUST4"
 author = "Shixiang Wang (wangshx@csu.edu.cn)"
 # Shard variant: the sample domain comes from the per-shard manifests
@@ -32,17 +28,19 @@ author = "Shixiang Wang (wangshx@csu.edu.cn)"
 metadata_file = "manifests/metadata.tsv"
 sample_groups_file = "manifests/groups.tsv"
 
-# Sample-aware dispatch ties (oxo-flow >= 0.31.0, issue #1090). Default "rule"
-# orders ready instances by name, which groups every `mixcr` of the chunk
-# before the first `trust4` — a chunk of N samples produced its first unified
-# result only after N/slots mixcr waves (~a week at chunk=100). With
-# "sample", each sample runs its whole chain (mixcr -> trust4 -> standardize
-# -> cleanup) before the next sample starts. A/B verified 2026-11-17 on a
-# synthetic 4-sample x 2-rule workflow:
-#   rule:   s1a s2a s3a s4a s1b s2b s3b s4b
-#   sample: s1a s1b s2a s2b s3a s3b s4a s4b
+# Dispatch by sample: each sample completes its whole chain (mixcr -> trust4 ->
+# standardize -> cleanup) before the next sample starts, instead of grouping
+# all mixcr jobs first. Requires oxo-flow >= 0.31.0.
 [engine]
 dispatch_order = "sample"
+
+[config]
+# TRUST4 reference FASTA paths, resolved relative to the working directory or
+# given as absolute paths. Override from the CLI if your files live elsewhere:
+#   oxo-flow run main.oxoflow trust4_bcrtcr_fa=/path/hg38_bcrtcr.fa \
+#     trust4_imgt_fa=/path/human_IMGT+C.fa
+trust4_bcrtcr_fa = "reference/trust4/hg38_bcrtcr.fa"
+trust4_imgt_fa = "reference/trust4/human_IMGT+C.fa"
 
 [defaults]
 environment = { pixi = "pixi.toml" }
@@ -52,14 +50,10 @@ shell_prelude = "set -euo pipefail; [ -f $HOME/.config/tcga-mixcr/env ] && . $HO
 
 [[rules]]
 name = "mixcr"
-# 4 threads x 5 concurrent per node = 20 CPUs (the hard per-node policy).
-# Measured 2026-11-16: MiXCR uses ~96% of its thread allocation, so 5 x
-# 4-thread jobs fill ~19/20 cores vs 15.4 with 2 x 8-thread jobs.
-# 64G, not 48G (2026-11-17): 17 GB OV BAMs aborted at ~6% alignment with
-# -Xmx32g — MiXCR's own message suggested -Xmx40g, and the JVM heap must fit
-# *together with* the merged/primary BAM page cache charged to the same
-# cgroup (40G heap + ~17G cache < 64G). Same lesson as the LAML 32G crash
-# (AGENTS.md §10): -Xmx must be 40g for full-size TCGA BAMs.
+# 4 threads x 5 concurrent per node = 20 CPUs; 4-thread jobs fill a node's
+# CPU allocation more evenly than 2-thread jobs.
+# 64G per rule: a full-size BAM needs -Xmx40g for MiXCR plus room for the
+# primary BAM page cache charged to the same cgroup (40G + ~17G < 64G).
 resources = { threads = 4, memory = "64G" }
 priority = 30
 description = "MiXCR rna-seq preset on the genomic BAM only (the chimeric BAM is a subset of it); primary alignments only"
@@ -67,70 +61,44 @@ output = [
   "results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.mixcr.clones.tsv",
   "results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.mixcr.qc.json",
   "results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.mixcr.readinfo.tsv",
-  # COMPLETION SENTINEL, written as the last action. The cluster backend
+  # Completion sentinel, written as the last action. The cluster backend
   # treats "all declared outputs exist" as rule completion; a job killed
-  # mid-run may already have written a partial clones.tsv/qc.json (T3d,
-  # docs/oxoflow_issue_restart_silent_loss.md). With this sentinel the
-  # existence test means "finished", not "started".
+  # mid-run may already have written partial clones.tsv/qc.json. With this
+  # sentinel, the existence test means "finished", not "started".
   "results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.mixcr.done",
 ]
 log = "logs/{sample}.mixcr.log"
 shell = """
 PREFIX=results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.mixcr
-# Clean EVERYTHING this rule may have written before (reviews H9/M2): MiXCR
-# appends to *report.txt/json, and a stale .clones_*.tsv would be merged into
-# the new clones.tsv (17/39 old samples had concatenated, invalid report JSON
-# and one had an empty-chain .clones_.tsv leak into TRA). Remove the sentinel
-# first so a failed re-run can never look complete.
+# Clean everything this rule may have written before: MiXCR appends to
+# *report.txt/json, and a stale .clones_*.tsv would be merged into the new
+# clones.tsv. Remove the sentinel first so a failed re-run can never look
+# complete.
 rm -f $PREFIX.done $PREFIX.clones.tsv $PREFIX.clones_*.tsv $PREFIX.clones_.tsv \
       $PREFIX.*.report.json $PREFIX.*.report.txt $PREFIX.qc.json \
       $PREFIX.readinfo.tsv $PREFIX.alignments.vdjca \
       $PREFIX.partial_assemblies.clna $PREFIX.contigs.clns
 mkdir -p results/{meta.cancer_type}/{meta.barcode_12}/{sample} tmp/{sample}/mixcr
-# Project rule (AGENTS.md §1.3): TMPDIR MUST be under the project — /tmp is a
-# 70G root partition and MiXCR's JVM temp on big samples fills it (live failure
-# 2026-11-14: "No space left on device" on the 33G sample).
-# WORKDIR-RELATIVE (not main-project absolute): shard workflows run under
-# shards/shardN/ — an absolute main-project TMPDIR that is never mkdir'd
-# crashes MiXCR with NoSuchFileException (Phase 5 first-pass failure,
-# 2026-11-15). Create it, always.
-# PER-RULE subdirectory: mixcr and trust4 of the SAME sample have no
-# dependency edge, so they can run concurrently — a shared tmp/{sample} could
-# have one rule delete the other's scratch. Each rule owns and removes its own.
+# Keep scratch inside the project: /tmp is often a small root partition and
+# MiXCR's JVM temp on big samples can fill it. Use a workdir-relative path
+# (shard workflows run under shards/shardN/) and a per-rule subdirectory so
+# concurrent mixcr/trust4 rules for the same sample never share scratch.
 export TMPDIR=$PWD/tmp/{sample}/mixcr
 mkdir -p "$TMPDIR"
-# The JVM under a cgroup sizes its default heap from the cgroup limit; give it
-# an explicit, generous ceiling and keep java.io.tmpdir inside the project
-# (a large sample spilled ~12 GB of temps in 5 minutes here).
-# -Xmx MUST be an argument, not JAVA_TOOL_OPTIONS: the MiXCR launcher
-# appends its own -Xmx (min(12g, free-memory cap)) whenever no -Xmx
-# argument is present, and that later option overrides the env var.
-# Observed 2026-11-17: every job really ran with 1.4-2.4 GB of heap
-# ("This run used approximately 1394m" is Runtime.maxMemory).
+# Give the JVM an explicit heap ceiling and keep java.io.tmpdir inside the
+# project. -Xmx must be an argument: the MiXCR launcher appends its own -Xmx
+# when none is present, overriding JAVA_TOOL_OPTIONS.
 export JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=$TMPDIR -XX:-UsePerfData"
-# GENOMIC BAM ONLY (2026-11-17, scientific review C1).
-# [SRC:gdc-refs] [LOCAL-VERIFY: docs/scientific_rationale.md#7 C1] The GDC chimeric BAM
-# is a strict subset of the genomic BAM — verified on 44f9e45d: 4,839 unique
-# read names from chimera's first 5,000 records matched 9,741 genomic records
-# (~2 per name, both mates), and MiXCR's own totalReadsProcessed equals
-# (genomic primary + chimeric primary)/2 for a merged sample. Merging counted
-# every chimeric read twice in 94.2% of the cohort, and the 642 samples
-# without a chimeric BAM are exactly UCEC/COAD/READ — i.e. the bias was
-# confounded with cancer type. Do NOT re-add the merge.
+# Genomic BAM only: the GDC chimeric BAM is a strict subset of the genomic
+# BAM; merging both double-counts reads. See docs/scientific_rationale.md.
 RAW_BAM={meta.bam_genomic}
-# Primary-alignment-only filter (standard practice, Bolotin 2017 pipeline
-# [SRC:samtools-spec 0x100/0x800] [SRC:bolotin2017]
-# class): secondary (0x100)/supplementary (0x800) records are extra alignment
-# records of the SAME physical read — keeping them could inflate clonotype
-# counts. Whether MiXCR's BAM reader skips them internally is unverified, so
-# we enforce it explicitly.
+# Primary-alignment-only filter (standard practice; Bolotin 2017): secondary
+# (0x100) and supplementary (0x800) records are extra alignments of the same
+# physical read and could inflate clonotype counts.
 samtools view -@ {threads} -b -F 0x900 -o "$TMPDIR"/primary.bam "$RAW_BAM"
-# read length / layout (review H2): TCGA mixes 76 bp single-end and 48 bp
-# paired-end; both drive extraction efficiency, so record them per sample.
-# `head -1` closes the pipe and samtools dies with SIGPIPE — under the
-# workflow's `set -o pipefail` that made the whole pipeline "fail" and the
-# fallback wrote NA for every sample (observed live 2026-11-17). Toggle
-# pipefail around the capture instead of trusting the exit status.
+# Record read length and layout (TCGA mixes 76 bp single-end and 48 bp
+# paired-end; both affect extraction efficiency). Toggle pipefail around the
+# capture because `head -1` closes the pipe and samtools exits with SIGPIPE.
 set +o pipefail
 FIRST_REC=$(samtools view -F 0x904 "$RAW_BAM" 2>/dev/null | head -1)
 set -o pipefail
@@ -141,11 +109,9 @@ set -o pipefail
     printf '{sample}\tNA\tNA\tNA\n'
   fi
 } > results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.mixcr.readinfo.tsv
-# [SRC:mixcr-presets] rna-seq preset REQUIRES --species and
-# --assemble-longest-contigs (or --assemble-contigs-by); it is a preset
-# requirement, not an optimisation. -Xmx must be an argument because the
-# MiXCR launcher overrides JAVA_TOOL_OPTIONS.
-# [LOCAL-VERIFY: docs/scientific_rationale.md#7 item 3 and 4]
+# The rna-seq preset requires --species and --assemble-longest-contigs (or
+# --assemble-contigs-by); -Xmx must be an argument because the launcher
+# overrides JAVA_TOOL_OPTIONS.
 mixcr -Xmx40g analyze rna-seq --species hsa --assemble-longest-contigs \
   --force-overwrite \
   -t {threads} \
@@ -170,20 +136,16 @@ else
     for f in "${parts[@]}"; do
       ch=$(basename "$f" .tsv); ch=${ch##*.clones_}
       # an empty chain suffix means the clone could not be assigned to one
-      # locus (chimeric/ambiguous V-J); it must not be silently filed under
-      # whichever chain its V gene prefix suggests (review M2)
+      # locus (chimeric/ambiguous V-J); file it as "ambiguous" instead of
+      # guessing a chain from its V gene prefix
       if [ -z "$ch" ]; then ch="ambiguous"; fi
       tail -n +2 "$f" | sed "s/$/\t$ch/"
     done; } > $PREFIX.clones.tsv
 fi
-# Sentinel records the parameters that define this generation (review H3):
-# without them sample_metrics could not tell an 8-thread/32G pre-cutover file
-# from a current 4-thread/40G one.
+# Record rule generation parameters in the sentinel so downstream metrics can
+# distinguish table generations.
 echo "mixcr-v2 genomic-only threads={threads} xmx=40g $(date -Is)" > $PREFIX.done
-# Reclaim this rule's scratch immediately (10-20 GB/sample). The supervisor's
-# two-stage sweep existed precisely because mixcr runs for every sample before
-# any trust4 rule; under the cluster backend nothing else would clean this
-# until standardize — i.e. tens of TB.
+# Reclaim this rule's scratch immediately (10-20 GB/sample).
 rm -rf "$TMPDIR"
 """
 
@@ -191,18 +153,11 @@ rm -rf "$TMPDIR"
 
 [[rules]]
 name = "trust4"
-# 64G, not 24G (2026-11-19): TRUST4 builds a k-mer table whose size scales
-# with the repertoire, and a 21.9 GB BAM with 54,335 MiXCR clones pushed it
-# past the 24 GB cgroup ceiling — the kernel killed it at anon-rss 24.95 GB
-# ("oom-kill:constraint=CONSTRAINT_MEMCG ... task=trust4", <node>, job 2040).
-# Immune-rich samples are precisely the ones this project is about, so the
-# ceiling must fit them; 64G matches the mixcr rule and leaves
-# check_memory_budget.sh per-node arithmetic unchanged.
+# 64G per rule: TRUST4's k-mer table scales with repertoire size, and
+# immune-rich samples can exceed a 24G memory ceiling. 64G matches mixcr.
 resources = { threads = 4, memory = "64G" }
-# Priorities are GLOBAL, not per sample: a higher value on trust4 would run
-# every trust4 before any mixcr (observed 2026-11-16: 20/20 slots on trust4,
-# mixcr starved, no unified produced). The ladder below runs the long pole
-# first and lets each sample's downstream stages jump ahead once ready.
+# Priorities are global across samples: run the long pole first and let each
+# sample's downstream stages proceed as soon as they are ready.
 priority = 20
 description = "TRUST4 de novo repertoire reconstruction from the genomic BAM"
 output = [
@@ -215,25 +170,20 @@ output = [
 log = "logs/{sample}.trust4.log"
 shell = """
 P=results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.trust4
-# Remove ALL old outputs and scratch before launch (reviews H9/M2): a rerun
-# that exits 0 without writing (zero-clone) or writes only part of the tables
-# must never expose stale files to the `[ -s "$f" ]` checks and sentinel below.
-# The prefix is scoped to this barcode's .trust4 files only.
+# Remove all old outputs and scratch before launch: a rerun that exits 0
+# without writing (zero-clone) or writes only part of the tables must never
+# expose stale files to the `[ -s "$f" ]` checks and sentinel below.
 rm -f -- "$P.done" "$P"_*
 mkdir -p results/{meta.cancer_type}/{meta.barcode_12}/{sample} tmp/{sample}/trust4
 export TMPDIR=$PWD/tmp/{sample}/trust4
 mkdir -p "$TMPDIR"
-# Do NOT pass a second -b (2026-11-17, scientific review C1): run-trust4
-# only reads $bamFiles[0] — the second -b was silently ignored all along, and
-# the chimeric BAM is a subset of the genomic one anyway. One input, one
-# meaning, same as the mixcr rule.
-# [SRC:trust4-readme] -b is a single value; --repseq is only for targeted
-# bulk non-UMI TCR/BCR-seq, so it is NOT used here (unselected RNA-seq).
-# [LOCAL-VERIFY: docs/scientific_rationale.md#7 item 2]
+# Do NOT pass a second -b: run-trust4 reads only the first input, and the
+# chimeric BAM is a subset of the genomic one anyway. --repseq is only for
+# targeted bulk non-UMI TCR/BCR-seq, so it is not used for unselected RNA-seq.
 EXTRA=""
 run-trust4 -b "{meta.bam_genomic}" $EXTRA \
-  -f reference/trust4/hg38_bcrtcr.fa \
-  --ref reference/trust4/human_IMGT+C.fa \
+  -f "{config.trust4_bcrtcr_fa}" \
+  --ref "{config.trust4_imgt_fa}" \
   -o "$P" \
   -t {threads} --clean 1 --abnormalUnmapFlag 2>&1 | tee -a logs/{sample}.trust4.log
 # ZERO-CLONOTYPE SAMPLE tolerance (same rationale as the mixcr rule): TRUST4
@@ -272,9 +222,8 @@ output = [
 log = "logs/{sample}.standardize.log"
 # Dependencies are inferred from input/output templates: the engine links
 # each instance of this rule to the SAME-SAMPLE producer. An explicit
-# depends_on = ["mixcr", ...] expands to ALL instances of that rule and
-# creates a group-wide barrier — one failed sample blocked 5,562 downstream
-# rules in the 2026-11-16 canary (expand.rs:1053-1067). Do not re-add.
+# depends_on on a producer rule expands to ALL instances and creates a
+# group-wide barrier; do not re-add.
 shell = "rm -f {output[1]}; python scripts/standardize_clonotypes.py --mixcr {input[0]} --trust4-airr {input[1]} --barcode {meta.barcode_28} --cancer {meta.cancer_type} --output {output[0]} && echo \"$(date -Is) ok\" > {output[1]}"
 
 # --- disk hygiene: reclaim per-sample scratch after the join ----------------
@@ -284,18 +233,17 @@ name = "cleanup"
 resources = { threads = 1, memory = "1G" }
 priority = 50
 target = true
-description = "Delete per-sample scratch tmp/{sample} once the unified table is written (AGENTS.md §1.3a)"
+description = "Delete per-sample scratch tmp/{sample} once the unified table is written"
 input = ["results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.unified.tsv"]
 output = ["results/{meta.cancer_type}/{meta.barcode_12}/{sample}/{meta.barcode_28}.tmp_cleaned"]
 log = "logs/{sample}.cleanup.log"
 # Dependencies are inferred from input/output templates: the engine links
 # each instance of this rule to the SAME-SAMPLE producer. An explicit
-# depends_on = ["mixcr", ...] expands to ALL instances of that rule and
-# creates a group-wide barrier — one failed sample blocked 5,562 downstream
-# rules in the 2026-11-16 canary (expand.rs:1053-1067). Do not re-add.
+# depends_on on a producer rule expands to ALL instances and creates a
+# group-wide barrier; do not re-add.
 shell = """
-# Scratch (primary.bam) is 10-20 GB per sample; §1.3a requires every rule
-# that materialises a big transient file to clean it up itself.
+# Scratch (primary.bam) is 10-20 GB per sample; each rule that materialises
+# a large transient file cleans it up itself.
 # Validate the sample identifier BEFORE interpolating it into any path: a
 # value like `../x` or `a/b` must never widen the recursive rm below to a
 # directory outside tmp/. Only one safe path component is accepted (UUID /

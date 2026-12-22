@@ -166,8 +166,8 @@ mixcr -Xmx40g analyze rna-seq --species hsa --assemble-longest-contigs primary.b
 the genomic BAM (verified: read names from the chimeric file match the genomic
 file one-for-one, both mates included), so merging counts those reads twice —
 and the samples without a chimeric BAM are concentrated in UCEC/COAD/READ,
-which would make the bias cancer-type specific (scientific review C1,
-2026-11-17).
+which would make the bias cancer-type specific (samples without chimeric
+BAMs cluster in UCEC/COAD/READ).
 
 ### 4.3 TRUST4 BAM Input
 
