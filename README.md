@@ -64,8 +64,10 @@ Two workflow shapes are provided:
 - **oxo-flow >= 0.36.1** (`min_version` in the workflows; tested and
   CI-pinned at v0.36.1).
 - **pixi** on `PATH` to provision the pinned tool environment.
-- **MiXCR 4.7.0 academic licence**: the licence key in
-  `~/.config/tcga-mixcr/env` (or `MI_LICENSE_FILE` pointing to a key file).
+- **MiXCR 4.7.0 academic licence**: `~/.config/tcga-mixcr/env` (mode 0600)
+  defines `MI_LICENSE` (or `MI_LICENSE_FILE` pointing to a key file) and the
+  required companion setting `export MAX_MEMORY_OVERRIDE=12000` (see
+  [step 3](#3-create-the-mixcr-licence-environment-file)).
 - **TRUST4 references** (not committed): `reference/trust4/hg38_bcrtcr.fa` and
   `reference/trust4/human_IMGT+C.fa`; the setup section gives pinned public
   URLs and md5 checksums.
@@ -113,22 +115,44 @@ pixi --version
 
 ### 3. Create the MiXCR licence environment file
 
-Every rule sources `$HOME/.config/tcga-mixcr/env` in its shell prelude (and
-fails with `license env missing` if the file is absent). Create it with shell
-`export` syntax and mode `0600`:
+The per-sample rules in `main.oxoflow` and `shard.oxoflow` source
+`$HOME/.config/tcga-mixcr/env` in their shell prelude (and fail with
+`license env missing` if the file is absent); `setup.oxoflow` also requires the
+file to be non-empty and to declare `MI_LICENSE` or `MI_LICENSE_FILE`.
+`qc_metrics.oxoflow` only aggregates cohort tables and does **not** read the
+licence file. Create it with shell `export` syntax and mode `0600`:
 
 ```bash
 mkdir -p "$HOME/.config/tcga-mixcr"
 cat > "$HOME/.config/tcga-mixcr/env" <<'EOF'
 export MI_LICENSE='your-mixcr-license-key'
+export MAX_MEMORY_OVERRIDE=12000
 EOF
 chmod 600 "$HOME/.config/tcga-mixcr/env"
 ```
 
+`MAX_MEMORY_OVERRIDE=12000` is required for reliable MiXCR runs. The MiXCR
+launcher spawns child step JVMs without their own `-Xmx` and derives their heap
+from `MemFree`; page cache from concurrent BAM readers can drive `MemFree`
+toward zero (observed collapse to ~1.95 GB and repeated restarts from `align`).
+The override pins every launcher-spawned step JVM to the launcher's own 12 GB
+default ceiling, while the top-level `mixcr -Xmx40g analyze` argument still
+wins for that JVM. For an existing env file, append it idempotently with:
+
+```bash
+bash scripts/set_mixcr_mem_override.sh          # add the export if missing
+bash scripts/set_mixcr_mem_override.sh --check  # verify it is present
+```
+
+`test/mixcr_mem_override_selftest.sh` checks both the heap pinning and that the
+env file exports the setting; it skips cleanly when no MiXCR launcher is
+installed (for example on CI).
+
 MiXCR accepts either `MI_LICENSE` (the key string) or `MI_LICENSE_FILE` (a path
 to a file containing the key). Never commit this file or a licence key. If you
 keep the licence file elsewhere, edit the `shell_prelude` path in
-`main.oxoflow`, `shard.oxoflow`, `setup.oxoflow` and `qc_metrics.oxoflow`.
+`main.oxoflow`, `shard.oxoflow` and `setup.oxoflow` (keep all three in sync);
+`qc_metrics.oxoflow` has no licence prelude to edit.
 
 ### 4. Stage the TRUST4 reference FASTAs
 
@@ -156,7 +180,12 @@ both workflow shapes.
 ### 5. Bootstrap and verify the environment
 
 `setup.oxoflow` provisions the pixi environment from `pixi.toml` +
-`pixi.lock` and verifies the three tools:
+`pixi.lock` and verifies the three tools. Each verification rule runs under
+`set -euo pipefail` with an explicit `command -v` check and requires non-empty
+output, so a missing or broken tool makes the rule (and the setup run) exit
+non-zero instead of logging "command not found" as a success. `verify_mixcr`
+runs both `mixcr -v` and `mixcr --help` (which validates the licence), and
+`verify_summary` refuses to aggregate missing or empty probe files:
 
 ```bash
 oxo-flow validate setup.oxoflow
@@ -199,7 +228,8 @@ Checklist for a local `main.oxoflow` run:
 
 1. **Prepare BAMs**: one genomic RNA-seq BAM per sample. Do not pass the
    chimeric BAM (it is a subset of the genomic BAM). Paths may be absolute or
-   relative to the directory you run from.
+   relative to the directory containing the workflow file (the repository /
+   project root), not the directory you invoke `oxo-flow` from.
 2. **Create the manifest**: copy `test/fixtures/metadata.tsv` or
    `manifests/metadata.tsv` and fill the columns described in
    [Input manifests](#input-manifests). Each sample needs a unique `sample`
@@ -252,7 +282,7 @@ into rule shells and output paths through `{meta.<column>}` placeholders.
 | `disk` | no | Source-disk label retained from the TCGA workflow; not used for computation. |
 | `bam_chimeric` | no | Path recorded for provenance; **not** consumed by the rules (the genomic BAM only is analysed). |
 | `has_chimeric` | no | 0/1 flag used by `sample_metrics.py` for the `has_chimeric` / `chimeric_analyzed` columns. |
-| `file_size_bytes` | no | BAM size; `sample_metrics.py` falls back to `stat` of `bam_genomic` when absent (`shard.oxoflow` manifests omit it). |
+| `file_size_bytes` | no | BAM size in bytes; used for `bam_size_gb`. All shipped manifests (including `manifests/metadata.tsv` for shards) include this column; if it is absent, blank or non-numeric, `sample_metrics.py` falls back to `stat` of `bam_genomic`. |
 
 Minimal example row (fixture shape; replace with your own paths and IDs):
 
@@ -296,14 +326,15 @@ oxo-flow dry-run shard.oxoflow
 | `shard.oxoflow` | `metadata_file`, `sample_groups_file` | `manifests/metadata.tsv`, `manifests/groups.tsv` | Yes — use per-shard manifests. |
 | both workflows | `[config] trust4_bcrtcr_fa`, `trust4_imgt_fa` | `reference/trust4/hg38_bcrtcr.fa`, `reference/trust4/human_IMGT+C.fa` | Override via CLI (`trust4_bcrtcr_fa=/path/...`) or edit `[config]`. |
 | `[defaults]` | `environment = { pixi = "pixi.toml" }` | `pixi.toml` + `pixi.lock` | Edit pins only with a relock (`pixi lock`); linux-64 closure. |
-| `[defaults]` | `shell_prelude` | sources `$HOME/.config/tcga-mixcr/env` | Set the env file (mode 0600); edit the path only if you move it. |
+| `[defaults]` | `shell_prelude` | sources `$HOME/.config/tcga-mixcr/env` in main/shard/setup; `qc_metrics` uses `set -euo pipefail` only | Set the env file (mode 0600); edit the path only if you move it, keeping main/shard/setup in sync. |
+| licence env file | `$HOME/.config/tcga-mixcr/env` | `MI_LICENSE` (or `MI_LICENSE_FILE`) and `export MAX_MEMORY_OVERRIDE=12000` | Required for MiXCR; keep mode 0600; `scripts/set_mixcr_mem_override.sh` appends the override idempotently. |
 | `[engine]` | `dispatch_order` | `"sample"` | Leave as `sample`; requires oxo-flow >= 0.31.0 and must match between main/shard. |
 | `mixcr` rule | `resources = { threads = 4, memory = "64G" }`, `-Xmx40g` | 4 threads, 64G, 40G heap | Lower for smaller data/nodes, or raise for larger BAMs; keep heap + BAM cache within the memory limit. |
 | `trust4` rule | `resources = { threads = 4, memory = "24G" }` in main, `64G` in shard | main 24G; shard 64G | Set per node/data; immune-rich samples may need 64G. |
 | `standardize` / `cleanup` | `resources` | 1 thread, 4G / 1G | Usually unchanged. |
 | output templates | `results/{meta.cancer_type}/{meta.barcode_12}/{sample}/...` | fixed path | Edit output templates consistently in both shapes (and QC layout expectations) if you need another tree. |
 | `qc_metrics.oxoflow` | `[config] results_roots`, `manifests` | `[]` (auto-discover) | Set both lists to space/comma-separated paths for a custom tree, or leave both empty. |
-| `setup.oxoflow` | tool probes | MiXCR/samtools/TRUST4 version/usage checks | Run after installing the licence and pixi to confirm the environment. |
+| `setup.oxoflow` | tool probes | fail-closed MiXCR/samtools/TRUST4 checks (non-empty output; a missing tool fails the rule) | Run after installing the licence and pixi to confirm the environment. |
 | `pixi.toml` / `pixi.lock` | tool versions and platforms | `mixcr 4.7.0`, `trust4 1.1.5`, `samtools 1.25`, `python 3.12.16`; linux-64 | Only change with a deliberate version bump and relock. |
 
 ## Outputs
@@ -345,10 +376,14 @@ workflow and writes `qc/sample_metrics.tsv` (about 70+ columns).
   completion, so every rule writes a `.done` (or `.tmp_cleaned`) sentinel as
   its last action. "All outputs exist" therefore means the rule finished, not
   merely started.
-- **Stale outputs**: each rule clears its own previous outputs and scratch
-  before running. Force recomputation with `--rerun` after editing a rule,
-  workflow input or `scripts/sample_metrics.py`; use a fresh working directory
-  if a run was interrupted in an unexpected state.
+- **Stale outputs**: each rule removes its completion sentinel before running;
+  `mixcr` and `trust4` also clear their rule-scoped partial outputs/scratch,
+  `standardize` writes `unified.tsv` atomically (a failed rerun keeps the
+  previous table but its sentinel is gone, so it cannot look complete), and
+  `qc_metrics` removes its previous table/temp before recomputing. Force
+  recomputation with `--rerun` after editing a rule, workflow input or
+  `scripts/sample_metrics.py`; use a fresh working directory if a run was
+  interrupted in an unexpected state.
 - **Zero-clone samples are valid biology**: when MiXCR or TRUST4 assembles no
   clonotypes, the rules write header-only tables (plus empty native files for
   TRUST4) and a warning in the log. `verify_batch.py` accepts a header-only
@@ -385,7 +420,7 @@ oxo-flow run qc_metrics.oxoflow -j 1 --rerun \
 
 `--rerun` is required because the output exists check would otherwise skip
 the rule after `scripts/sample_metrics.py` or the input samples change. For
-the full column dictionary, thresholds (`docs/metrics_reference.md` §2a) and
+the column dictionary, thresholds (`docs/metrics_reference.md` §2a) and
 TCR/BCR interpretation guidance, read `docs/metrics_reference.md`.
 
 ## Production Slurm layout (optional)
@@ -400,6 +435,10 @@ scheduler settings. The original deployment used several per-node shards;
 the workflow shape works with any number of shard directories.
 
 ```bash
+# NODES is required: the N-th node name runs shard N (use your site-specific
+# node names). Preview first by omitting --apply.
+NODES="<NODE_A> <NODE_B> <NODE_C> <NODE_D>"
+export NODES
 # Deploy/refresh the shard workflows and profiles, then start drivers as the
 # job owner (never start a driver from a root shell; its HOME has no pixi).
 bash scripts/cutover_cluster_backend.sh --apply
@@ -418,7 +457,7 @@ use):
 | `scripts/heal_failed_samples.py` | Turn a `verify_batch` failure into a targeted re-run (dry-run by default; `--apply` removes the broken stage's sentinel). |
 | `scripts/merge_all_samples.py` | Merge unified tables across shard result trees (`--results-root` repeatable). |
 | `scripts/cleanup_trust4_annot.sh` | Reclaim TRUST4 `*_annot.fa` leftovers (dry-run by default). |
-| `scripts/cutover_cluster_backend.sh` | Deploy/refresh shard workflow copies and `profiles/slurm.toml` (dry-run by default; `--apply` writes). |
+| `scripts/cutover_cluster_backend.sh` | Deploy/refresh shard workflow copies and `profiles/slurm.toml` (dry-run by default; `--apply` writes; requires `NODES`, N-th name runs shard N). |
 | `scripts/cluster_health_probe.sh`, `scripts/fan_thermal_probe.sh`, `scripts/watch_node_mixcr_cpu.sh` | Site-specific node health/CPU probes; inspect before use. |
 
 `scripts/watchdog_drivers.sh` expects `BAM_ROOT` (the BAM export mount) in its
@@ -427,19 +466,22 @@ cluster details are in `docs/internal/` for maintainers.
 
 ## Test
 
-`./test/run.sh` is the acceptance gate; it validates and lints every workflow,
-dry-runs `main.oxoflow` and `shard.oxoflow`, and runs a small `qc_metrics`
-engine smoke test:
+`./test/run.sh` is the acceptance gate; it validates and lints all four
+shipped workflows (`main.oxoflow`, `shard.oxoflow`, `setup.oxoflow`,
+`qc_metrics.oxoflow`), dry-runs `main.oxoflow`, `shard.oxoflow` and
+`setup.oxoflow`, and runs a small `qc_metrics` dry-run + engine smoke test in a
+temporary copy without a pixi environment:
 
 ```bash
 OXO=oxo-flow ./test/run.sh
 ```
 
-CI runs that gate plus the self-tests under `test/` on oxo-flow v0.36.1
+CI runs that gate plus every self-test under `test/` on oxo-flow v0.36.1
 (Python 3.11+ is needed for `tomllib`):
 
 - `test/rule_shells_selftest.py` — boundary-stub execution of every rule
-  shell, zero-clone/failure/rerun branches, workflow parity and mutation
+  shell (main, shard, setup present/missing-tool fail-closed cases, and
+  qc_metrics), zero-clone/failure/rerun branches, workflow parity and mutation
   revert checks.
 - `test/pins_metadata_selftest.py` — exact pixi pins, lock file, metadata,
   README and CI checks.
@@ -449,6 +491,9 @@ CI runs that gate plus the self-tests under `test/` on oxo-flow v0.36.1
   `test/merge_all_samples_selftest.py`,
   `test/python_mutations_selftest.py`, `test/mixcr_mem_override_selftest.sh` —
   standardizer, verifier, metrics, merge and mutation coverage.
+  `test/mixcr_mem_override_selftest.sh` skips cleanly when no MiXCR launcher is
+  installed (for example on CI); on the cluster it also requires the env file
+  from step 3 to export `MAX_MEMORY_OVERRIDE=12000`.
 
 Run an individual test with `python3 -I test/<name>.py` (or
 `bash test/<name>.sh`). The local tests use isolated fixture/stub data; they
@@ -458,7 +503,8 @@ do not substitute for a real cohort run.
 
 | Symptom | Cause / fix |
 |---|---|
-| `license env missing` | Create `$HOME/.config/tcga-mixcr/env` with `export MI_LICENSE='...'` (or `MI_LICENSE_FILE`) and `chmod 600` it. |
+| `license env missing` | Create `$HOME/.config/tcga-mixcr/env` with `export MI_LICENSE='...'` (or `MI_LICENSE_FILE`), `export MAX_MEMORY_OVERRIDE=12000`, and `chmod 600` it. |
+| MiXCR restarts from `align` / step heap near 1.95 GB | Page cache starved `MemFree` and the launcher derived child step-JVM heap from it; add `export MAX_MEMORY_OVERRIDE=12000` to the env file (`scripts/set_mixcr_mem_override.sh`). |
 | `pixi: command not found` | Install pixi and ensure it is on `PATH` for the shell/user running oxo-flow; running a driver from a root shell often loses `PATH`. |
 | `run-trust4` cannot open reference FASTA | Stage `reference/trust4/hg38_bcrtcr.fa` and `human_IMGT+C.fa` with the checksums above, or set `trust4_bcrtcr_fa` / `trust4_imgt_fa`. |
 | Sample fails or is missing from plan | Check that `metadata_file` contains the sample, that `[[sample_groups]]` (main) or `groups.tsv` (shard) lists the same `sample` ID, and that all required manifest columns are non-empty. |
@@ -476,15 +522,17 @@ production cohort data are deliberately not part of the repository. The
 `main.oxoflow` fixture run exercises all four default rules end-to-end once
 the licence and TRUST4 references are staged, while `shard.oxoflow` adds the
 Slurm/manifest deployment path. No optional/gated scientific branch is
-silently claimed as verified: each branch and failure/rerun path is exercised
-by the self-tests listed above.
+silently claimed as verified: each branch and failure/rerun path (including
+`setup.oxoflow` failing closed when a tool is missing) is exercised by the
+self-tests listed above.
 
 ## Documentation
 
 - [`docs/METHODS.md`](docs/METHODS.md) — methodological basis, input
   specifics, unified schema and validation strategy.
-- [`docs/metrics_reference.md`](docs/metrics_reference.md) — every
-  `qc/sample_metrics.tsv` column, thresholds and downstream usage.
+- [`docs/metrics_reference.md`](docs/metrics_reference.md) — the
+  `qc/sample_metrics.tsv` identity/provenance fields, metric column families,
+  thresholds and downstream usage.
 - [`docs/scientific_rationale.md`](docs/scientific_rationale.md) — literature
   evidence, parameter provenance and corrected assumptions (English).
 - [`docs/sources.tsv`](docs/sources.tsv) and [`docs/parameters/`](docs/parameters/)

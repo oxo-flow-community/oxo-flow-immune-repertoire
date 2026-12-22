@@ -25,7 +25,7 @@
     "cleanup"
   ],
   "quickstart": "oxo-flow dry-run main.oxoflow",
-  "quickstart_note": "main.oxoflow runs on the bundled tiny fixture BAM (test/fixtures/example.bam, TRUST4 example subset); it still needs the TRUST4 reference FASTAs (reference/trust4/hg38_bcrtcr.fa, human_IMGT+C.fa, not committed; config keys trust4_bcrtcr_fa and trust4_imgt_fa override the default paths) and a MiXCR academic licence (~/.config/tcga-mixcr/env, mode 0600). Run setup.oxoflow to provision the pixi environment. The production shard layout is shard.oxoflow with manifests/ and real BAM inputs.",
+  "quickstart_note": "main.oxoflow runs on the bundled tiny fixture BAM (test/fixtures/example.bam, TRUST4 example subset); it still needs the TRUST4 reference FASTAs (reference/trust4/hg38_bcrtcr.fa, human_IMGT+C.fa, not committed; config keys trust4_bcrtcr_fa and trust4_imgt_fa override the default paths) and a MiXCR academic licence env (~/.config/tcga-mixcr/env, mode 0600) that defines MI_LICENSE (or MI_LICENSE_FILE) and export MAX_MEMORY_OVERRIDE=12000. Run setup.oxoflow to provision the pixi environment and verify the tools (fail-closed if a tool is missing). The production shard layout is shard.oxoflow with manifests/ and real BAM inputs.",
   "compute": "4 CPUs per rule; main.oxoflow (example) uses 64 GB for mixcr and 24 GB for trust4, shard.oxoflow (production) uses 64 GB for both; run as many slots per node as its CPU cap and RAM allow",
   "description": "Reproducible extraction of TCR/BCR clonotypes from bulk RNA-seq BAMs with MiXCR and TRUST4, normalized into per-sample AIRR/unified tables plus cohort repertoire metrics. Runs locally on a bundled fixture or on a Slurm cluster with per-shard manifests.",
   "repo_url": "https://github.com/oxo-flow-community/oxo-flow-immune-repertoire",
@@ -42,9 +42,9 @@
     "toolchain": "pixi \u2014 mixcr 4.7.0, trust4 1.1.5, samtools 1.25, python 3.12.16 (pinned in pixi.toml + pixi.lock)",
     "requirements": [
       "Linux x86_64 with pixi on PATH; pixi.toml/pixi.lock pin the linux-64 environment (mixcr 4.7.0, trust4 1.1.5, samtools 1.25, python 3.12.16)",
-      "oxo-flow run setup.oxoflow provisions and verifies the tool environment",
+      "oxo-flow run setup.oxoflow provisions and verifies the tool environment (fail-closed if a tool is missing or broken)",
       "TRUST4 references: reference/trust4/hg38_bcrtcr.fa and human_IMGT+C.fa (public download URLs and md5 checksums in the README; override with trust4_bcrtcr_fa/trust4_imgt_fa)",
-      "MiXCR academic licence via MI_LICENSE (or MI_LICENSE_FILE) in ~/.config/tcga-mixcr/env (mode 0600)",
+      "MiXCR academic licence via MI_LICENSE (or MI_LICENSE_FILE) and export MAX_MEMORY_OVERRIDE=12000 in ~/.config/tcga-mixcr/env (mode 0600; scripts/set_mixcr_mem_override.sh appends the override)",
       "Slurm (sbatch/squeue/scancel) only for the optional production shard layout"
     ]
   }

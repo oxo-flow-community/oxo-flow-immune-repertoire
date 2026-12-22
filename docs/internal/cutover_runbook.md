@@ -41,6 +41,9 @@ work already done is recorded in `shards/shardN/.oxo-flow/checkpoint.json`.
 
 ```bash
 cd /path/to/repo
+# NODES is required; the N-th name runs shard N (use your site node names).
+NODES="<NODE_A> <NODE_B> <NODE_C> <NODE_D>"
+export NODES
 bash scripts/cutover_cluster_backend.sh            # inspect the report
 bash scripts/cutover_cluster_backend.sh --apply
 ```

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Executable tests for the bash rule shells in main.oxoflow / shard.oxoflow.
+"""Executable tests for the bash rule shells in main.oxoflow / shard.oxoflow
+and the verification shells in setup.oxoflow (plus qc_metrics shell checks).
 
 Covers the 2026-12 live-audit fixes:
   * stale per-chain MiXCR exports / QC / reports cannot leak across reruns;
@@ -11,10 +12,14 @@ Covers the 2026-12 live-audit fixes:
   * cleanup refuses traversing sample names and clears a stale marker;
   * main.oxoflow and shard.oxoflow keep the same rule outputs and key shell
     logic (behavioral parity);
+  * setup.oxoflow fails closed when a tool is missing/broken and accepts the
+    present-tool probes; its validation prelude rejects missing/empty/undeclared
+    licence env files (with isolated dummy env files; no real licence is read);
   * mutation sensitivity: reverting each critical fix is caught.
 
-External tools are deterministic stubs (test/shell_harness.py); the license
-shell_prelude is not executed. Run: python3 -I test/rule_shells_selftest.py
+External tools are deterministic stubs (test/shell_harness.py); the scientific
+workflows' licence shell_prelude is not executed. Run:
+python3 -I test/rule_shells_selftest.py
 """
 import csv
 import json
@@ -617,6 +622,184 @@ def check_qc_metrics_shell():
         check("qc_metrics config override sample row",
               (len(rows), rows[0]["barcode_28"] if rows else None), (1, barcode))
 
+SETUP_STUB = r'''#!/bin/sh
+case "${0##*/}" in
+  mixcr)
+    case "${1:-}" in
+      -v) echo "MiXCR 4.7.0 (stub)" ;;
+      --help) echo "MiXCR help (stub)"; echo "licence accepted (stub)" ;;
+      *) echo "unexpected mixcr arguments: $*" >&2; exit 2 ;;
+    esac ;;
+  samtools)
+    case "${1:-}" in
+      --version) echo "samtools 1.25 (stub)"; echo "Using htslib 1.21" ;;
+      *) echo "unexpected samtools arguments: $*" >&2; exit 2 ;;
+    esac ;;
+  run-trust4)
+    echo "TRUST4 v1.1.5-r573 usage: ./run-trust4 [OPTIONS]:"
+    echo "  -b STRING: path to bam file"
+    exit "${STUB_TRUST4_RC:-0}" ;;
+esac
+'''
+
+
+def setup_case(tmp, installed=("mixcr", "samtools", "run-trust4")):
+    """Isolated workdir with deterministic setup tool stubs (or missing tools)."""
+    wd, bindir = H.make_case(tmp)
+    for name in ("mixcr", "samtools", "run-trust4"):
+        p = bindir / name
+        if name in installed:
+            p.write_text(SETUP_STUB)
+            p.chmod(0o755)
+        else:
+            p.unlink()
+    return wd, bindir
+
+
+def setup_env(bindir, extra=None):
+    env = {"PATH": f"{bindir}:/usr/bin:/bin"}
+    if extra:
+        env.update(extra)
+    return env
+
+
+def run_setup_rule(wd, bindir, rule, extra=None):
+    rendered = H.render_rule("setup.oxoflow", rule, row={"sample": "setup"})
+    return H.run_shell(wd, rendered.shell, setup_env(bindir, extra)), rendered
+
+
+def check_setup_shells():
+    wf = H.load_workflow("setup.oxoflow")
+    shells = {r["name"]: r["shell"] for r in wf["rules"]}
+    for rule in ("verify_mixcr", "verify_samtools", "verify_trust4", "verify_summary"):
+        check(f"setup {rule} has strict mode", "set -euo pipefail" in shells[rule], True)
+    check("setup verify_mixcr checks command", "command -v mixcr" in shells["verify_mixcr"], True)
+    check("setup verify_samtools checks command", "command -v samtools" in shells["verify_samtools"], True)
+    check("setup verify_trust4 checks command", "command -v run-trust4" in shells["verify_trust4"], True)
+
+    # The licence prelude must reject missing/empty/undeclared env files without
+    # ever echoing their contents.
+    prelude = wf["defaults"]["shell_prelude"]
+    check("setup prelude requires non-empty env", "[ -s " in prelude, True)
+    check("setup prelude requires licence declaration", "MI_LICENSE" in prelude, True)
+    with tempfile.TemporaryDirectory() as td:
+        base = pathlib.Path(td)
+        h0 = base / "home-missing"; h0.mkdir()
+        wd, bindir = setup_case(base / "case-missing")
+        r = H.run_shell(wd, prelude, setup_env(bindir, {"HOME": str(h0)}))
+        check("setup prelude fails when env file missing", r.returncode != 0, True)
+
+        for label, content in (
+            ("empty", ""),
+            ("no-declaration", "export MAX_MEMORY_OVERRIDE=12000\n"),
+        ):
+            home = base / f"home-{label}"
+            envdir = home / ".config/tcga-mixcr"
+            envdir.mkdir(parents=True)
+            (envdir / "env").write_text(content)
+            wd, bindir = setup_case(base / f"case-{label}")
+            r = H.run_shell(wd, prelude, setup_env(bindir, {"HOME": str(home)}))
+            check(f"setup prelude fails when env file {label}", r.returncode != 0, True)
+
+        home = base / "home-ok"
+        envdir = home / ".config/tcga-mixcr"
+        envdir.mkdir(parents=True)
+        secret_stub = "stub-not-a-real-license"
+        (envdir / "env").write_text(
+            f"export MI_LICENSE={secret_stub}\n"
+            "export MAX_MEMORY_OVERRIDE=12000\n")
+        wd, bindir = setup_case(base / "case-ok")
+        r = H.run_shell(wd, prelude, setup_env(bindir, {"HOME": str(home)}))
+        check("setup prelude accepts declared licence env", r.returncode, 0)
+        check("setup prelude does not echo env contents",
+              secret_stub in (r.stdout + r.stderr), False)
+
+    with tempfile.TemporaryDirectory() as td:
+        wd, bindir = setup_case(td)
+        r, _ = run_setup_rule(wd, bindir, "verify_mixcr")
+        check("setup verify_mixcr present exit", r.returncode, 0)
+        out = pathlib.Path(wd) / "logs/verify_mixcr.txt"
+        text = out.read_text() if out.exists() else ""
+        check("setup verify_mixcr present output",
+              ("MiXCR 4.7.0" in text and "--help" in text), True)
+
+        r, _ = run_setup_rule(wd, bindir, "verify_samtools")
+        check("setup verify_samtools present exit", r.returncode, 0)
+        out = pathlib.Path(wd) / "logs/verify_samtools.txt"
+        check("setup verify_samtools present output",
+              "samtools 1.25" in (out.read_text() if out.exists() else ""), True)
+
+        r, _ = run_setup_rule(wd, bindir, "verify_trust4")
+        check("setup verify_trust4 present exit", r.returncode, 0)
+        out = pathlib.Path(wd) / "logs/verify_trust4.txt"
+        check("setup verify_trust4 present usage output",
+              "TRUST4 v1.1.5" in (out.read_text() if out.exists() else ""), True)
+        check("setup verify_trust4 removes probe temp",
+              (pathlib.Path(wd) / "logs/verify_trust4.txt.probe").exists(), False)
+
+        r, _ = run_setup_rule(wd, bindir, "verify_trust4", {"STUB_TRUST4_RC": "1"})
+        check("setup verify_trust4 accepts usage with non-zero probe exit", r.returncode, 0)
+
+        r, _ = run_setup_rule(wd, bindir, "verify_summary")
+        check("setup verify_summary present exit", r.returncode, 0)
+        out = pathlib.Path(wd) / "logs/verify_summary.txt"
+        summary = out.read_text() if out.exists() else ""
+        check("setup verify_summary present sections",
+              all(x in summary for x in ("== mixcr ==", "== samtools ==", "== trust4 ==")), True)
+
+        # A present-but-broken tool without usage text must also fail closed.
+        broken_mixcr = bindir / "mixcr"
+        broken_mixcr.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = -v ]; then echo 'MiXCR 4.7.0 (stub)'; exit 0; fi\n"
+            "echo 'licence rejected' >&2; exit 1\n")
+        broken_mixcr.chmod(0o755)
+        r, _ = run_setup_rule(wd, bindir, "verify_mixcr")
+        check("setup verify_mixcr rejects failing help/licence probe", r.returncode != 0, True)
+
+        broken = bindir / "run-trust4"
+        broken.write_text("#!/bin/sh\necho 'internal failure' >&2\nexit 1\n")
+        broken.chmod(0o755)
+        r, _ = run_setup_rule(wd, bindir, "verify_trust4")
+        check("setup verify_trust4 rejects non-usage failure", r.returncode != 0, True)
+
+    for tool, rule in (("mixcr", "verify_mixcr"),
+                       ("samtools", "verify_samtools"),
+                       ("run-trust4", "verify_trust4")):
+        with tempfile.TemporaryDirectory() as td:
+            installed = tuple(t for t in ("mixcr", "samtools", "run-trust4") if t != tool)
+            wd, bindir = setup_case(td, installed=installed)
+            r, rendered = run_setup_rule(wd, bindir, rule)
+            check(f"setup {rule} fails closed when {tool} absent", r.returncode != 0, True)
+            check(f"setup {rule} absent diagnostic mentions {tool}", tool in r.stderr, True)
+            out = pathlib.Path(wd) / rendered.outputs[0]
+            check(f"setup {rule} absent leaves no output", out.exists(), False)
+
+    with tempfile.TemporaryDirectory() as td:
+        wd, bindir = setup_case(td)
+        r, rendered = run_setup_rule(wd, bindir, "verify_summary")
+        check("setup verify_summary fails on missing probes", r.returncode != 0, True)
+        for name in ("verify_mixcr.txt", "verify_samtools.txt", "verify_trust4.txt"):
+            (pathlib.Path(wd) / "logs" / name).write_text("")
+        r, rendered = run_setup_rule(wd, bindir, "verify_summary")
+        check("setup verify_summary fails on empty probes", r.returncode != 0, True)
+        check("setup verify_summary failure leaves no output",
+              (pathlib.Path(wd) / rendered.outputs[0]).exists(), False)
+
+
+def check_setup_mutation():
+    legacy = ("(run-trust4 --help 2>&1 || run-trust4 2>&1 | head -30 || true) "
+              "> {output[0]} 2>&1; test -s {output[0]}")
+    with tempfile.TemporaryDirectory() as td:
+        wd, bindir = setup_case(td, installed=("mixcr", "samtools"))
+        rendered = H.render_rule(
+            "setup.oxoflow", "verify_trust4", row={"sample": "setup"},
+            shell_transform=lambda _shell: legacy)
+        r = H.run_shell(wd, rendered.shell, setup_env(bindir))
+        check("mutation caught: legacy setup trust4 probe false-greens on missing tool",
+              r.returncode, 0)
+
+
 def check_workflow_parity():
     docs = {w: H.load_workflow(w) for w in WORKFLOWS}
     main, shard = docs["main.oxoflow"], docs["shard.oxoflow"]
@@ -739,6 +922,8 @@ def main():
     check_mixcr_empty_readinfo()
     check_standardize_failure_keeps_old_table()
     check_qc_metrics_shell()
+    check_setup_shells()
+    check_setup_mutation()
     check_workflow_parity()
     check_mutations()
     total = PASSES + FAILURES

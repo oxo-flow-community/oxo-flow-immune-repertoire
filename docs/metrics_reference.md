@@ -1,7 +1,8 @@
 # Repertoire Metrics Reference
 
-> Purpose: define every column of `qc/sample_metrics.tsv`, how it is computed,
-> why it is low or high, and how to use it downstream (covariates / filters).
+> Purpose: document the `qc/sample_metrics.tsv` identity/provenance fields,
+> metric column families and thresholds, how they are computed, why they are
+> low or high, and how to use them downstream (covariates / filters).
 > Applies to per-sample output of `scripts/sample_metrics.py` over the unified
 > clonotype tables (MiXCR 4.7 + TRUST4 1.1.5 on GDC RNA-seq BAMs).
 > Written 2026-11-15.
@@ -32,6 +33,21 @@ technical quality.
 
 ## 2. Column dictionary
 
+### Identity and provenance
+
+| column | definition |
+|---|---|
+| `sample_id` | Sample key from the manifest (`sample` column; TCGA UUID or synthetic fixture ID). It matches the per-sample output directory name. |
+| `barcode_28` | Full 28-character sample barcode from the manifest; prefix of the per-sample output files and the sample-level join key. |
+| `cancer_type` | Manifest cohort/cancer label; also the `results/{cancer_type}/...` path component. |
+| `sample_type` | Two-digit barcode field 4 code: `01` primary, `02` recurrent, `03` blood-derived normal, `06` metastatic, `11` solid normal (see `manifests/sample_type_distribution.txt`). |
+| `read_length` | Read length recorded by the `mixcr` rule in `{barcode_28}.mixcr.readinfo.tsv`; empty if the readinfo file is missing or malformed. |
+| `read_layout` | `paired-end` or `single-end` from the same readinfo file; empty when unknown. An unknown layout makes `trust4_cdr3_frac` empty rather than using a wrong denominator. |
+| `mixcr_count_unit` | Unit of the MiXCR read-count columns: `read_pair` for paired-end (and the unknown-layout fallback), `read` for single-end. Matches the unified table's `count_unit`. |
+| `trust4_count_unit` | Always `read`: TRUST4 `consensus_count` counts reads. Compare tools with fractions, never by summing raw read counts. |
+| `rarefy_depth` | Target depth used for the `*_rare` columns (`--rarefy-depth`, default `1000`; `0` disables rarefaction). `*_rarefied` is `yes` only when subsampling actually occurred. |
+| `has_chimeric`, `chimeric_analyzed`, `mixcr_generation` | Detection-sensitivity and table-provenance covariates; see the details in "Other QC / covariates" below. |
+
 ### Library size (covariates)
 
 | column | source | meaning / use |
@@ -39,7 +55,7 @@ technical quality.
 | `total_reads` | MiXCR `align.report` ("Total sequencing reads") | sequenced pairs entering align; primary sequencing-depth covariate |
 | `mixcr_aligned_reads`, `_frac` | MiXCR align report | immune-template-aligned reads (frac stored as fraction of total) |
 | `mixcr_cdr3_reads`, `trust4_cdr3_reads` | sum of clonotype read counts | repertoire captured by each tool (library size #2) |
-| `bam_size_gb` | manifest `file_size_bytes`, else `stat` of `bam_genomic` (the shard metadata has no size column) | raw file size; coarse depth proxy |
+| `bam_size_gb` | manifest `file_size_bytes` (present in all shipped manifests), else `stat` of `bam_genomic` when absent, blank or non-numeric | raw file size; coarse depth proxy |
 
 ### Immune content (the recommended filter)
 
@@ -63,12 +79,38 @@ technical quality.
 — B vs T lineage infiltration and heavy/light balance. Examples from the
 test set: OV 33% IGH (B-rich), HNSC 10% TRB (T-skewed, IGH low).
 
+### Per-tool column families
+
+For each tool prefix `<tool>` in {`mixcr`, `trust4`}, the table emits the same
+suffix block, defined above where applicable:
+
+- `clonotypes` (productive rows), `clonotypes_raw` (all rows), `cdr3_reads`
+  (productive read total), `clonality`, `gini`, `top_clone_frac`,
+  `mean_cdr3_nt` (read-weighted on productive rows);
+- rarefied diversity: `clonality_rare`, `gini_rare`, `rarefied`;
+- lineage blocks: `tcr_*` and `bcr_*` for `clonotypes`, `cdr3_reads`,
+  `clonality`, `gini`, `top_clone_frac` (TCR = TRA/TRB/TRD/TRG; BCR =
+  IGH/IGK/IGL);
+- chain composition: `frac_IGH`, `frac_IGK`, `frac_IGL`, `frac_TRA`,
+  `frac_TRB`, `frac_TRD`, `frac_TRG` (read share over all rows) and
+  `<CHAIN>_cdr3_reads` for the same seven chains (productive rows only; these
+  are the §2a threshold inputs);
+- `<tool>_cdr3_frac`: `mixcr_cdr3_frac` is `mixcr_cdr3_reads / total_reads`
+  (both read pairs); `trust4_cdr3_frac` uses a read denominator
+  (`total_reads × 2` paired-end, `× 1` single-end) and is empty when the layout
+  is unknown.
+
+A completed two-tool sample therefore has 86 columns: the identity/provenance
+fields in the table above, the MiXCR-specific library fields (`total_reads`,
+`mixcr_aligned_reads`/`mixcr_aligned_frac`), and the two per-tool suffix
+blocks. `*_raw` columns count rows; zero/invalid read counts are treated as 0
+(see the invalid-read-counts note below).
+
 ### Other QC / covariates
 
 | column | meaning |
 |---|---|
 | `mean_cdr3_nt` | mean CDR3 nucleotide length (QC: framework contamination shortens it) |
-| `sample_type` | barcode field 4 code: 01 primary, 02 recurrent, 03 blood-derived normal, 06 metastatic, 11 solid normal (see `manifests/sample_type_distribution.txt`) |
 | `has_chimeric` | **1 = a chimeric BAM exists on disk**; **0 = absent** (in the cohort, 642 samples: UCEC 380, COAD 190, READ 72). It does NOT mean the chimeric reads were analysed: the current workflow processes the genomic BAM only. Use `chimeric_analyzed` as the processing covariate, not this column |
 | `chimeric_analyzed` | `yes` only for samples from earlier workflow versions with `has_chimeric=1` (those versions merged genomic+chimeric BAMs); `unknown` for `legacy` sentinels (they may predate the genomic-only switch); `no` for every current sample. This is the correct detection-sensitivity covariate |
 | `mixcr_generation` | provenance of the MiXCR table: `current` = produced by the rule definition now in the repository; `pre-cutover` = produced by an earlier workflow version and carried forward with a backfilled sentinel; `legacy` = a sentinel that is neither `mixcr-v2…` nor `backfilled` (earlier versions wrote `date -Is ok`); `unknown` = sentinel absent. **Generations are NOT identical**: `pre-cutover` samples with `has_chimeric=1` aligned a merged genomic+chimeric BAM; current samples align the genomic BAM only. The preset/filters (`rna-seq --species hsa --assemble-longest-contigs`, primary-alignment-only `-F 0x900`) are shared, but input composition differs — do not pool generations without stratifying, and never mix archived pre-cutover/legacy tables into a current cohort. Run `backfill_sentinels.sh` on legacy samples before analysis |
@@ -122,7 +164,7 @@ test set: OV 33% IGH (B-rich), HNSC 10% TRB (T-skewed, IGH low).
 - **Chain assignment for chimeric clones:** MiXCR's `clonalChainUsage` assigns
   a cross-chain clone to one chain (three cohort samples: two LUSC, one STAD,
   all TRBV/IGHV mixtures), whereas the merge rule labels an empty chain suffix
-  `ambiguous` without guessing. Uniform-table chain counts can therefore
+  `ambiguous` without guessing. Unified-table chain counts can therefore
   differ from the MiXCR report by these rows while totals are conserved;
   **use the unified table for chain composition**.
 - **Note on `readFraction`:** it is normalised **within each chain** (each

@@ -35,9 +35,10 @@ sample_groups_file = "manifests/groups.tsv"
 dispatch_order = "sample"
 
 [config]
-# TRUST4 reference FASTA paths, resolved relative to the working directory or
-# given as absolute paths. Override from the CLI if your files live elsewhere:
-#   oxo-flow run main.oxoflow trust4_bcrtcr_fa=/path/hg38_bcrtcr.fa \
+# TRUST4 reference FASTA paths, resolved relative to the workflow file's
+# directory (the project root) or given as absolute paths. Override from the
+# CLI if your files live elsewhere:
+#   oxo-flow run shard.oxoflow trust4_bcrtcr_fa=/path/hg38_bcrtcr.fa \
 #     trust4_imgt_fa=/path/human_IMGT+C.fa
 trust4_bcrtcr_fa = "reference/trust4/hg38_bcrtcr.fa"
 trust4_imgt_fa = "reference/trust4/human_IMGT+C.fa"
@@ -124,8 +125,8 @@ mixcr -Xmx40g analyze rna-seq --species hsa --assemble-longest-contigs \
 shopt -s nullglob
 parts=( $PREFIX.clones_*.tsv )
 if [ ${#parts[@]} -eq 0 ]; then
-  # ZERO-CLONOTYPE SAMPLE (verified real: assemble report "Final clonotype
-  # count: 0", 2026-11-15): a low-immune sample can yield no clones at all.
+  # ZERO-CLONOTYPE SAMPLE (verified on real zero-clone samples: assemble
+  # report "Final clonotype count: 0"): a low-immune sample can yield no clones at all.
   # That is valid biology, not a failure — emit header-only tables so
   # downstream stages run and the sample records "no repertoire".
   echo "WARN: mixcr produced no per-chain clones exports (zero clonotypes) — writing empty tables"

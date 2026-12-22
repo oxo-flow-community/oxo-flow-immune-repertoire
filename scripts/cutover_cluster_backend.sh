@@ -10,9 +10,9 @@
 #   5. runs the oxo-flow validate/lint gates and reports the plan size
 #
 # It does NOT stop the old supervisor or start the new drivers — those steps
-# are ordered in docs/cutover_runbook.md.
+# are ordered in docs/internal/cutover_runbook.md.
 #
-# Usage (on <node> as <user>):
+# Usage (on <node> as <user>; export NODES="n1 n2 n3 n4" first):
 #   cutover_cluster_backend.sh                # dry run, all shards
 #   cutover_cluster_backend.sh --apply        # write changes
 #   cutover_cluster_backend.sh --apply --shards 1,2
@@ -21,9 +21,9 @@ set -uo pipefail
 BASE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 REPO=$BASE                      # canonical files live at the project root
 OXO=${OXO:-$(command -v oxo-flow || echo $HOME/.cargo/bin/oxo-flow)}
-# Node names are site-specific; the N-th name runs shard N. The defaults match
-# this project — override NODES on another cluster.
-NODES=${NODES:?set your node names, e.g. NODES="n1 n2 n3"}
+# Node names are site-specific; the N-th name runs shard N. NODES is required
+# (there is no default): export e.g. NODES="n1 n2 n3 n4".
+NODES=${NODES:?set your node names, e.g. NODES="n1 n2 n3 n4"}
 read -r -a NODES_ARR <<< "$NODES"
 APPLY=0
 SHARDS="1,2,3,4"
@@ -116,4 +116,4 @@ EOF
 done
 
 echo
-echo "done ($MODE). Next steps: docs/cutover_runbook.md"
+echo "done ($MODE). Next steps: docs/internal/cutover_runbook.md"

@@ -67,7 +67,7 @@
 | `mixcr_cdr3_frac > 1e-5` | legacy pooled rule | No literature source; Bolotin 2017 reports RNA-seq repertoire read fractions around TCR ~1e-5-1e-7 and Ig ~1e-4-1e-7, showing that low values are normal | **Engineering choice**: calibrate against this cohort's distribution; do not call it a "TCGA standard" |
 | `clonotypes >= 50` | legacy pooled rule | No literature | Engineering choice |
 | `cdr3 reads > 0.1%` | conflicting legacy guidance | Comes from targeted-sequencing intuition and does not apply to unselected bulk RNA-seq | **Do not use** |
-| Chain-specific floors (`mixcr_IGH_cdr3_reads >= 50`, `mixcr_TRB_cdr3_reads >= 20`) | current provisional guide in `docs/metrics_reference.md` §2a | Recent TCGA TRUST4 re-analysis used "detectable or not" rather than universal thresholds | Provisional: refine with this cohort's saturation curve and replicate samples before publication claims |
+| Chain-specific floors (`mixcr_IGH_cdr3_reads >= 50`, `mixcr_TRB_cdr3_reads >= 20`) | current provisional guide in `docs/metrics_reference.md` §2a | TCGA-ACC TRUST4 re-analysis (Cancer Med 2025) used "detectable or not" rather than universal thresholds | Provisional: refine with this cohort's saturation curve and replicate samples before publication claims |
 
 All threshold definitions live in one place: `docs/metrics_reference.md` §2a.
 

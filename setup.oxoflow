@@ -5,10 +5,15 @@
 # Purpose:
 #   - Provision the pixi environment from pixi.toml/pixi.lock through
 #     oxo-flow's pixi backend (`pixi install`); every rule runs inside it.
-#   - Verify that MiXCR, samtools and run-trust4 execute.
+#   - Verify that MiXCR, samtools and run-trust4 execute. Every rule fails
+#     closed (strict shell mode + explicit command checks): a missing or broken
+#     tool is a non-zero rule failure, never a green log with
+#     "command not found".
 #   - The MiXCR academic licence is read from ~/.config/tcga-mixcr/env
-#     (mode 600; not hardcoded here and never committed). The file must define
-#     MI_LICENSE (or MI_LICENSE_FILE pointing at the licence key file).
+#     (mode 600; not hardcoded here and never committed). The file must be
+#     non-empty and define MI_LICENSE (or MI_LICENSE_FILE pointing at the
+#     licence key file). `mixcr --help` validates the licence; `mixcr -v` does
+#     not.
 #
 # Usage:
 #   oxo-flow validate setup.oxoflow
@@ -20,40 +25,98 @@
 name = "tcga-mixcr-setup"
 version = "0.1.0"
 min_version = "0.36.1"
-description = "Provision the pixi environment and verify MiXCR, TRUST4 and samtools"
+description = "Provision the pixi environment and verify MiXCR, TRUST4 and samtools (fail-closed)"
 author = "Shixiang Wang (wangshx@csu.edu.cn)"
 
 [defaults]
 environment = { pixi = "pixi.toml" }
-shell_prelude = "set -euo pipefail; [ -f $HOME/.config/tcga-mixcr/env ] && . $HOME/.config/tcga-mixcr/env || { echo 'MIXCR license env file missing: $HOME/.config/tcga-mixcr/env'; exit 1; }"
+shell_prelude = "set -euo pipefail; ENVF=$HOME/.config/tcga-mixcr/env; [ -s \"$ENVF\" ] || { echo \"MIXCR license env file missing or empty: $ENVF\" >&2; exit 1; }; grep -Eq '^ *(export +)?(MI_LICENSE|MI_LICENSE_FILE)=' \"$ENVF\" || { echo \"MIXCR license env file does not define MI_LICENSE or MI_LICENSE_FILE: $ENVF\" >&2; exit 1; }; . \"$ENVF\""
 
 [[rules]]
 name = "verify_mixcr"
-description = "Verify MiXCR 4.7.0 runs (version + help) inside the pixi env"
+description = "Verify MiXCR 4.7.0 runs (version + licence-checking help) inside the pixi env"
 output = ["logs/verify_mixcr.txt"]
 log = "logs/verify_mixcr.log"
-shell = "mixcr -v > {output[0]} 2>&1 && mixcr --help | head -3 >> {output[0]} 2>&1"
+shell = """
+set -euo pipefail
+rm -f {output[0]}
+command -v mixcr >/dev/null 2>&1 || { echo "verify_mixcr: mixcr not found on PATH" >&2; exit 1; }
+{
+  echo "== mixcr -v =="
+  mixcr -v
+  echo "== mixcr --help (first 3 lines; validates the licence) =="
+  mixcr --help 2>&1 | sed -n '1,3p'
+} > {output[0]} 2>&1
+test -s {output[0]}
+"""
 
 [[rules]]
 name = "verify_samtools"
 description = "Verify samtools runs inside the pixi env"
 output = ["logs/verify_samtools.txt"]
 log = "logs/verify_samtools.log"
-shell = "samtools --version > {output[0]} 2>&1"
+shell = """
+set -euo pipefail
+rm -f {output[0]}
+command -v samtools >/dev/null 2>&1 || { echo "verify_samtools: samtools not found on PATH" >&2; exit 1; }
+samtools --version > {output[0]} 2>&1
+test -s {output[0]}
+"""
 
 [[rules]]
 name = "verify_trust4"
 description = "Verify run-trust4 executes and emits usage text"
 output = ["logs/verify_trust4.txt"]
 log = "logs/verify_trust4.log"
-shell = "(run-trust4 --help 2>&1 || run-trust4 2>&1 | head -30 || true) > {output[0]} 2>&1; test -s {output[0]}"
+shell = """
+set -euo pipefail
+rm -f {output[0]}
+command -v run-trust4 >/dev/null 2>&1 || { echo "verify_trust4: run-trust4 not found on PATH" >&2; exit 1; }
+PROBE="{output[0]}.probe"
+rm -f "$PROBE"
+trap 'rm -f "$PROBE"' EXIT
+set +e
+run-trust4 --help > "$PROBE" 2>&1
+probe_rc=$?
+if [ "$probe_rc" -ne 0 ] || [ ! -s "$PROBE" ]; then
+  run-trust4 > "$PROBE" 2>&1
+  probe_rc=$?
+fi
+set -e
+[ -s "$PROBE" ] || { echo "verify_trust4: run-trust4 produced no usage output (exit $probe_rc)" >&2; exit 1; }
+if [ "$probe_rc" -eq 126 ] || [ "$probe_rc" -eq 127 ] || grep -qi 'command not found' "$PROBE"; then
+  echo "verify_trust4: run-trust4 could not execute (exit $probe_rc)" >&2
+  exit 1
+fi
+if [ "$probe_rc" -ne 0 ] && ! grep -qi 'usage' "$PROBE"; then
+  echo "verify_trust4: run-trust4 failed without usage text (exit $probe_rc)" >&2
+  exit 1
+fi
+head -10 "$PROBE" > {output[0]}
+test -s {output[0]}
+"""
 
 [[rules]]
 name = "verify_summary"
-description = "Aggregate the three tool probes into one summary file"
+description = "Aggregate the three non-empty tool probes into one summary file"
 target = true
 input = ["logs/verify_mixcr.txt", "logs/verify_samtools.txt", "logs/verify_trust4.txt"]
 output = ["logs/verify_summary.txt"]
 log = "logs/verify_summary.log"
 depends_on = ["verify_mixcr", "verify_samtools", "verify_trust4"]
-shell = "echo '== mixcr ==' > {output[0]}; head -5 {input[0]} >> {output[0]}; echo '== samtools ==' >> {output[0]}; head -3 {input[1]} >> {output[0]}; echo '== trust4 ==' >> {output[0]}; head -10 {input[2]} >> {output[0]}"
+shell = """
+set -euo pipefail
+rm -f {output[0]}
+for f in {input[0]} {input[1]} {input[2]}; do
+  [ -s "$f" ] || { echo "verify_summary: missing or empty probe output: $f" >&2; exit 1; }
+done
+{
+  echo '== mixcr =='
+  head -5 {input[0]}
+  echo '== samtools =='
+  head -3 {input[1]}
+  echo '== trust4 =='
+  head -10 {input[2]}
+} > {output[0]}
+test -s {output[0]}
+"""
